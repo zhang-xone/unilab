@@ -29,18 +29,23 @@ Camera controls (browser):
     Right-drag   - pan
 """
 
+import argparse
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
-import hydra
 import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf
 
 ROOT_DIR = Path(__file__).parent.parent
 SRC_DIR = ROOT_DIR / "src"
+
+# Jump 按钮按下后保持 cmd_jump=1 的控制步数。play_interactive 用 env 内部计时器
+# 做落地清零，这里保持固定窗口即可覆盖一次起跳，行为简单可预测。
+_PLAY_TELEOP_JUMP_HOLD_STEPS = 5
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 if str(ROOT_DIR) not in sys.path:
@@ -84,10 +89,13 @@ if not VISER_AVAILABLE:
 import mujoco
 import viser  # noqa: E402
 from play_interactive import (  # noqa: E402
+    SUPPORTED_INTERACTIVE_ALGOS,
     PlayInteractiveArgs,
     _available_backends_for_task,
     _backend_adapter,
     _build_playback_config,
+    _compose_interactive_config,
+    _create_sequence_playback_session,
     _infer_checkpoint_actor_input_dim,
     resolve_checkpoint,
 )
@@ -113,7 +121,13 @@ def _algo_config_dict(cfg: DictConfig) -> dict[str, Any]:
 
 
 def _load_env_playback_model(env: Any, env_index: int) -> mujoco.MjModel:
-    """Resolve the exact MuJoCo model for one playback env.
+    """Resolve the MuJoCo model that the viser scene is built from.
+
+    优先使用场景的 ``visual_model_file``：大网格场景（例如 RMUC2027 赛场）的物理
+    模型含 5.7 万个碰撞 geom，`MujocoViserScene._build` 会逐个注册成 viser 节点
+    （实测 80,583 条 persistent messages，浏览器直接卡死）；视觉场景通常只有一两
+    百个 geom。两者 qpos/qvel/状态维度一致时，物理状态可以直接 ``mj_setState``
+    同步过去，不需要任何映射。维度不一致或加载失败时回退到物理模型。
 
     Args:
         env: UniLab env exposing the playback-model contract.
@@ -125,7 +139,36 @@ def _load_env_playback_model(env: Any, env_index: int) -> mujoco.MjModel:
     model = env.get_playback_model(env_index)
     if not isinstance(model, mujoco.MjModel):
         raise TypeError(f"Expected mujoco.MjModel for playback, got {type(model)!r}")
-    return model
+
+    visual_model_file = getattr(getattr(env, "_backend", None), "scene_visual_model_file", None)
+    if not visual_model_file:
+        return model
+
+    try:
+        visual_model = mujoco.MjModel.from_xml_path(str(visual_model_file))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[play_viser] visual model load failed ({exc}); using physics model")
+        return model
+
+    state_spec = mujoco.mjtState.mjSTATE_FULLPHYSICS
+    visual_dims = (visual_model.nq, visual_model.nv, mujoco.mj_stateSize(visual_model, state_spec))
+    physics_dims = (model.nq, model.nv, mujoco.mj_stateSize(model, state_spec))
+    if visual_dims != physics_dims:
+        print(
+            "[play_viser] visual model state dims "
+            f"{visual_dims} != physics {physics_dims}; using physics model"
+        )
+        return model
+
+    # 只在视觉模型确实更省时切换；轻量场景（物理模型本身只有几十个 geom）没必要换。
+    if visual_model.ngeom >= model.ngeom:
+        return model
+
+    print(
+        f"[play_viser] viewer model = visual scene ({visual_model.ngeom} geom) "
+        f"instead of physics model ({model.ngeom} geom)"
+    )
+    return visual_model
 
 
 def _scene_offset(offset_xy: np.ndarray) -> tuple[float, float, float]:
@@ -138,6 +181,300 @@ def _scene_offset(offset_xy: np.ndarray) -> tuple[float, float, float]:
         XYZ offset tuple with zero Z displacement.
     """
     return (float(offset_xy[0]), float(offset_xy[1]), 0.0)
+
+
+def _start_keyboard_teleop(
+    env: Any, state: dict[str, Any], cfg: DictConfig, handles: dict[str, Any]
+) -> Any | None:
+    """Start a global keyboard listener that drives the Teleop sliders.
+
+    viser 1.0.30 没有键盘 API，浏览器里的按键不会回到 Python。这里用 pynput 的
+    全局钩子：按键不经过 viser 的事件通道，浏览器有焦点时同样生效。
+
+    键盘和滑块共用同一个数据源（``handles[*].value``）：按键直接改滑块值。
+    如果键盘自己维护一份数值，按过键之后滑块就被永久忽略——这正是之前
+    "高度命令锁死"的原因。
+
+    键位与 play_interactive 对齐：
+        T/G 前后、F/H 转向、J 跳、Y/U 高度、M 切换鼠标 yaw（移动即转向）、
+        Enter 清零；方向键等价于 TGFH。
+
+    Args:
+        env: Playback env exposing ``cfg.commands`` limits.
+        state: Shared teleop state dict (``kb`` / ``listener`` are stored here).
+        cfg: Composed config, read for ``interactive.keyboard_step_*``.
+        handles: GUI handles; values are written in place so sliders stay in sync.
+
+    Returns:
+        The running listener, or None when pynput is unavailable.
+    """
+    try:
+        from pynput import keyboard as kb_mod, mouse as mouse_mod
+    except Exception as exc:  # noqa: BLE001
+        print(f"[play_viser] 键盘控制不可用（pynput 未安装: {exc}）；uv pip install pynput")
+        return None
+
+    height_limit = None
+    vel = np.asarray([[-2.8, 0.0, -8.0], [2.8, 0.0, 8.0]], dtype=np.float64)
+    cmds_cfg = getattr(getattr(env, "cfg", None), "commands", None)
+    if cmds_cfg is not None:
+        vel = np.asarray(getattr(cmds_cfg, "vel_limit", vel), dtype=np.float64)
+        height_limit = getattr(cmds_cfg, "height_limit", None)
+
+    step_lin = float(OmegaConf.select(cfg, "interactive.keyboard_step_lin", default=0.5))
+    step_ang = float(OmegaConf.select(cfg, "interactive.keyboard_step_ang", default=0.5))
+    step_h = 0.01
+
+    # 跳跃保持步数对齐 play_interactive：取 cfg.commands.auto_jump_hold_time
+    # （本 task 是 0.6s，ctrl_dt=0.01 → 60 步）。硬编码 5 步（0.05s）太短，
+    # cmd_jump=1 一闪而过，策略来不及进入起跳判定。
+    jump_steps = _PLAY_TELEOP_JUMP_HOLD_STEPS
+    if cmds_cfg is not None:
+        _hold_t = getattr(cmds_cfg, "auto_jump_hold_time", None)
+        if _hold_t is not None:
+            _dt = float(getattr(env.cfg, "ctrl_dt", 0.01) or 0.01)
+            jump_steps = max(int(round(float(_hold_t) / _dt)), 1)
+    state["jump_hold_steps"] = jump_steps
+
+    mouse_sens = float(OmegaConf.select(cfg, "interactive.mouse_yaw_sensitivity", default=0.015))
+    mouse_decay = float(OmegaConf.select(cfg, "interactive.mouse_yaw_decay", default=0.85))
+
+    # 只存控制状态；数值统一放在 handles 里。
+    kb: dict[str, Any] = {
+        "active": False,
+        "mouse_yaw": False,
+        "_last_x": None,
+        "_last_move_t": 0.0,
+        "_tick": 0,
+        "mouse_decay": mouse_decay,
+    }
+    state["kb"] = kb
+
+    h_lo = float(np.asarray(height_limit)[0]) if height_limit is not None else 0.0
+    h_hi = float(np.asarray(height_limit)[1]) if height_limit is not None else 0.0
+
+    def _clamp(value: float, lo: float, hi: float) -> float:
+        return float(min(max(value, lo), hi))
+
+    def _height_handle() -> Any | None:
+        return handles.get("height")
+
+    def on_press(key: Any) -> None:
+        # 方向键映射到 TGFH，保留旧手感。
+        char = getattr(key, "char", None)
+        if key == kb_mod.Key.up:
+            char = "t"
+        elif key == kb_mod.Key.down:
+            char = "g"
+        elif key == kb_mod.Key.left:
+            char = "f"
+        elif key == kb_mod.Key.right:
+            char = "h"
+
+        moved = True
+        if char in ("t", "T"):
+            handles["vx"].value = _clamp(float(handles["vx"].value) + step_lin, vel[0, 0], vel[1, 0])
+        elif char in ("g", "G"):
+            handles["vx"].value = _clamp(float(handles["vx"].value) - step_lin, vel[0, 0], vel[1, 0])
+        elif char in ("f", "F"):
+            handles["yaw"].value = _clamp(float(handles["yaw"].value) + step_ang, vel[0, 2], vel[1, 2])
+        elif char in ("h", "H"):
+            handles["yaw"].value = _clamp(float(handles["yaw"].value) - step_ang, vel[0, 2], vel[1, 2])
+        elif char in ("j", "J"):
+            state["jump_hold"] = int(state.get("jump_hold_steps", _PLAY_TELEOP_JUMP_HOLD_STEPS))
+        elif char in ("y", "Y") and _height_handle() is not None:
+            _h = _height_handle()
+            _h.value = _clamp(float(_h.value) + step_h, h_lo, h_hi)
+        elif char in ("u", "U") and _height_handle() is not None:
+            _h = _height_handle()
+            _h.value = _clamp(float(_h.value) - step_h, h_lo, h_hi)
+        elif char in ("m", "M"):
+            kb["mouse_yaw"] = not kb["mouse_yaw"]
+            print(f"[play_viser] 鼠标 yaw {'ON' if kb['mouse_yaw'] else 'OFF'}（移动鼠标转向，停手回中）")
+            moved = False
+        elif key in (kb_mod.Key.enter, kb_mod.Key.backspace):
+            handles["vx"].value = 0.0
+            handles["yaw"].value = 0.0
+        else:
+            moved = False
+        if moved:
+            kb["active"] = True
+            _h = _height_handle()
+            print(
+                f"[play_viser] kb vx={float(handles['vx'].value):+.2f} "
+                f"yaw={float(handles['yaw'].value):+.2f} "
+                f"h={float(_h.value) if _h is not None else None}"
+            )
+
+    def on_move(x: Any, y: Any) -> None:
+        # M 打开后光标一动 yaw 就跟；停手由主循环按 mouse_decay 衰减回中。
+        if not kb["mouse_yaw"]:
+            kb["_last_x"] = x
+            return
+        if kb["_last_x"] is not None:
+            dx = float(x) - float(kb["_last_x"])
+            if abs(dx) > 0.5:
+                handles["yaw"].value = _clamp(
+                    float(handles["yaw"].value) - dx * mouse_sens, vel[0, 2], vel[1, 2]
+                )
+                kb["active"] = True
+        kb["_last_x"] = x
+        kb["_last_move_t"] = time.monotonic()
+
+    listener = kb_mod.Listener(on_press=on_press)
+    listener.daemon = True
+    listener.start()
+
+    mouse_listener = mouse_mod.Listener(on_move=on_move)
+    mouse_listener.daemon = True
+    mouse_listener.start()
+
+    state["listener"] = listener
+    state["mouse_listener"] = mouse_listener
+    print("[play_viser] 键盘: T/G 前后, F/H 转向, J 跳, Y/U 高度, M 鼠标yaw, Enter 清零")
+    return listener
+
+
+def _resolve_follow_body_id(model: Any, cfg: DictConfig) -> int:
+    """Resolve the body the follow camera should track (cold path only)."""
+    name = str(OmegaConf.select(cfg, "interactive.camera_focus_body_name", default="") or "")
+    candidates = [name] if name else []
+    candidates.extend(["base", "base_link", "torso", "trunk"])
+    for candidate in candidates:
+        body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, candidate)
+        if body_id >= 0:
+            return int(body_id)
+    return 1 if model.nbody > 1 else -1
+
+
+def _update_follow_camera(entry: dict[str, Any], server: Any, state: dict[str, Any]) -> None:
+    """Translate the client camera with the robot so it stays in view.
+
+    只平移、不改朝向：用户拖出来的视角角度保留，走路时相机不抢控制权。
+    因为相机本来就指着机器人，平移量就等于机器人位移。
+    """
+    body_id = int(entry.get("focus_body_id", -1))
+    if body_id < 0:
+        return
+    base = np.asarray(entry["data"].xpos[body_id], dtype=np.float64)
+    last = state.get("last_base")
+    if last is None:
+        state["last_base"] = base
+        return
+    pending = np.asarray(state.get("pending", np.zeros(3, dtype=np.float64)), dtype=np.float64)
+    pending = pending + (base - last)
+    state["last_base"] = base
+    # 累积到 2cm 再推一次：既不会每帧刷 websocket，也不会慢慢落后。
+    if float(np.linalg.norm(pending[:2])) < 0.02:
+        state["pending"] = pending
+        return
+    state["pending"] = np.zeros(3, dtype=np.float64)
+    pushed = 0
+    for client in server.get_clients().values():
+        cam = client.camera
+        try:
+            # getter 内部有 `assert update_timestamp != 0`：客户端还没回传过相机
+            # 状态时读到它就会抛 AssertionError，这里跳过这一帧等它同步。
+            pos = np.asarray(cam.position, dtype=np.float64)
+            look = np.asarray(cam.look_at, dtype=np.float64)
+        except AssertionError:
+            continue
+        cam.position = pos + pending
+        cam.look_at = look + pending
+        pushed += 1
+    state["dbg"] = int(state.get("dbg", 0)) + 1
+    if state["dbg"] % 50 == 0:
+        print(
+            f"[follow] base={np.round(base, 3).tolist()} push={pushed} "
+            f"clients={len(server.get_clients())}"
+        )
+
+
+def _write_teleop_commands(env: Any, handles: dict[str, Any], state: dict[str, Any]) -> None:
+    """Sync the Teleop GUI into the env velocity commands, once per control step.
+
+    必须在 ``playback_session.advance`` 之前调用：advance 内部会 step，
+    本步观测必须看到本步指令（与 play_interactive 的 KeyboardCommander 一致）。
+
+    这里不依赖 viser 的 ``on_update`` 回调，而是每步主动读 ``handles["toggle"].value``
+    并幂等地同步 ``resampling_time``——回调在某些控件/版本上不触发时，滑块会静默失效。
+
+    commands 布局由 env 决定，balance_infantry 为 ``[vx, vy, yaw, height, jump]``；
+    按实际列数裁剪，缺哪维就不写哪维。
+    """
+    if not handles:
+        return
+
+    kb = state.get("kb")
+    # 鼠标 yaw 回中：只在光标停止移动超过 80ms 后才衰减，避免和跟手冲突。
+    if kb is not None and kb.get("mouse_yaw"):
+        kb["_tick"] = int(kb.get("_tick", 0)) + 1
+        _idle = time.monotonic() - float(kb.get("_last_move_t", 0.0))
+        if _idle > 0.08 and int(kb["_tick"]) % 10 == 0 and abs(float(handles["yaw"].value)) > 0.01:
+            handles["yaw"].value = float(handles["yaw"].value) * float(kb.get("mouse_decay", 0.85))
+    kb_on = bool(kb is not None and kb.get("active"))
+    enabled = bool(handles["toggle"].value) or kb_on
+    tick = int(state.get("tick", 0)) + 1
+    state["tick"] = tick
+
+    # status 只在 10Hz 或开关变化时刷新：每步刷会把 GUI 消息通道挤满，
+    # 浏览器上传的勾选/滑块事件容易被挤掉（表现为服务端一直读到初始值）。
+    status_handle = handles.get("status")
+    prev_enabled = state.get("_prev_enabled")
+    if status_handle is not None and (tick % 10 == 0 or enabled != prev_enabled):
+        _last = state.get("last_written")
+        status_handle.value = (
+            f"teleop={'on' if enabled else 'off'}  "
+            f"vx={float(handles['vx'].value):+.2f}  yaw={float(handles['yaw'].value):+.2f}  "
+            f"cmd={np.round(_last, 2) if _last is not None else 'n/a'}"
+        )
+        state["_prev_enabled"] = enabled
+    cmds_cfg = getattr(getattr(env, "cfg", None), "commands", None)
+
+    # ① 开/关时切换指令重采样。重采样一旦还在跑，滑块值每 resampling_time 就被覆盖。
+    if cmds_cfg is not None:
+        if enabled and not state.get("sampling_disabled", False):
+            state["orig_resampling"] = float(getattr(cmds_cfg, "resampling_time", 0.0))
+            state["sampling_disabled"] = True
+            print("[play_viser] Teleop ON: 指令重采样已停止，由滑块驱动。")
+        elif not enabled and state.get("sampling_disabled", False):
+            cmds_cfg.resampling_time = float(state.get("orig_resampling", 0.0))
+            state["sampling_disabled"] = False
+            print("[play_viser] Teleop OFF: 恢复指令重采样。")
+        if enabled:
+            cmds_cfg.resampling_time = 0.0
+
+    if not enabled:
+        return
+
+    # ② 写入 commands。第一次 advance 之前 env.state 还是 None，跳过即可。
+    env_state = getattr(env, "state", None)
+    info = getattr(env_state, "info", None) if env_state is not None else None
+    command_arr = info.get("commands") if isinstance(info, dict) else None
+    if not isinstance(command_arr, np.ndarray):
+        return
+
+    cols = int(command_arr.shape[1])
+    # 唯一数据源是 handles：键盘按键已经直接写进滑块，这里不再有第二份数值，
+    # 所以拖滑块和按键不会互相覆盖。
+    target_vx = float(handles["vx"].value)
+    target_yaw = float(handles["yaw"].value)
+    target_h = float(handles["height"].value) if handles.get("height") is not None else None
+
+    command_arr[:, 0] = target_vx
+    if cols > 2:
+        command_arr[:, 2] = target_yaw
+    if cols > 3 and target_h is not None:
+        command_arr[:, 3] = float(target_h)
+    if cols > 4:
+        # 只驱动 cmd_jump，不碰 height：高度目标由用户自己调到 [0.18, 0.30]，
+        # 这里自动夹取会覆盖掉用户的手动设定。
+        if int(state["jump_hold"]) > 0:
+            command_arr[:, 4] = 1.0
+            state["jump_hold"] = int(state["jump_hold"]) - 1
+        else:
+            command_arr[:, 4] = 0.0
+    state["last_written"] = command_arr[0].copy()
 
 
 def _build_scene_entries(
@@ -213,7 +550,7 @@ def _close_scene_entries(entries: list[dict[str, Any]]) -> None:
         entry["scene"].close()
 
 
-def play_viser(args: PlayInteractiveArgs, cfg: DictConfig) -> None:
+def play_viser(args: PlayInteractiveArgs, cfg: DictConfig, *, algo: str = "ppo") -> None:
     device = select_torch_device()
     print(f"[play_viser] Device: {device}")
 
@@ -234,7 +571,7 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig) -> None:
             return registry.make(args.task, num_envs=env_count, sim_backend="mujoco")
         from unilab.training import create_env
 
-        env_cfg_override = _backend_adapter(cfg).build_task_env_cfg_override()
+        env_cfg_override = _backend_adapter(cfg).build_play_env_cfg_override()
         return create_env(
             cfg,
             num_envs=env_count,
@@ -243,21 +580,40 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig) -> None:
             task_name=args.task,
         )
 
-    playback_session, _policy_obs_mode, _checkpoint_path = create_rsl_rl_playback_session(
-        playback_cfg=_build_playback_config(args, num_envs=num_envs),
-        env_factory=_create_env,
-        algo_config=_algo_config_dict(cfg),
-        root_dir=ROOT_DIR,
-        device=device,
-        checkpoint_resolver=resolve_checkpoint,
-        checkpoint_input_dim_reader=_infer_checkpoint_actor_input_dim,
-        entrypoint_log_root=get_entrypoint_log_root,
-        wrapper_cls=RslRlVecEnvWrapper,
-        runner_cls=OnPolicyRunner,
-        policy_obs_dims_getter=get_policy_obs_dims,
-        train_cfg_normalizer=normalize_ppo_train_cfg,
-        log=lambda message: print(f"[play_viser] {message}"),
-    )
+    def _log(message: str) -> None:
+        print(f"[play_viser] {message}")
+
+    playback_cfg = _build_playback_config(args, num_envs=num_envs)
+    if algo == "ppo_sequence":
+        # ppo_sequence 的 algo 段用 runner/algorithm 结构（runner.policy_class_name），
+        # 不能走 ppo 的 create_rsl_rl_playback_session（那里读 algo.policy.class_name
+        # 会 KeyError），必须用 sequence 的 env wrapper + runner。
+        playback_session, _policy_obs_mode, _checkpoint_path = _create_sequence_playback_session(
+            playback_cfg=playback_cfg,
+            env_factory=_create_env,
+            algo_config=_algo_config_dict(cfg),
+            root_dir=ROOT_DIR,
+            device=device,
+            checkpoint_resolver=resolve_checkpoint,
+            entrypoint_log_root=get_entrypoint_log_root,
+            log=_log,
+        )
+    else:
+        playback_session, _policy_obs_mode, _checkpoint_path = create_rsl_rl_playback_session(
+            playback_cfg=playback_cfg,
+            env_factory=_create_env,
+            algo_config=_algo_config_dict(cfg),
+            root_dir=ROOT_DIR,
+            device=device,
+            checkpoint_resolver=resolve_checkpoint,
+            checkpoint_input_dim_reader=_infer_checkpoint_actor_input_dim,
+            entrypoint_log_root=get_entrypoint_log_root,
+            wrapper_cls=RslRlVecEnvWrapper,
+            runner_cls=OnPolicyRunner,
+            policy_obs_dims_getter=get_policy_obs_dims,
+            train_cfg_normalizer=normalize_ppo_train_cfg,
+            log=_log,
+        )
     env = playback_session.env
 
     # --- GUI controls --------------------------------------------------------
@@ -306,6 +662,67 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig) -> None:
             step=0.1,
             initial_value=1.0,
         )
+        camera_follow_cb = server.gui.add_checkbox(
+            "相机跟随",
+            bool(OmegaConf.select(cfg, "interactive.camera_follow_body", default=True)),
+            hint="跟随机器人平移；机器人不动时相机完全自由。",
+        )
+
+    # --- Teleop: 手动指令（等价于 play_interactive 的键盘 Commander） ---------
+    # commands 布局由 env 决定，当前 balance_infantry 为 [vx, vy, yaw, height, jump]。
+    teleop_state: dict[str, Any] = {"jump_hold": 0}
+    teleop_handles: dict[str, Any] = {}
+    # GUI 在第一次 advance 之前构建，此时 env.state 还是 None，所以维度信息只能取自 cfg。
+    cmds_cfg = getattr(env.cfg, "commands", None)
+    vel_limit_cfg = getattr(cmds_cfg, "vel_limit", None)
+    if cmds_cfg is not None and vel_limit_cfg is not None:
+        vel_limit = np.asarray(vel_limit_cfg, dtype=np.float64)
+        height_limit = getattr(cmds_cfg, "height_limit", None)
+        with server.gui.add_folder("Teleop"):
+            teleop_toggle = server.gui.add_checkbox(
+                "Teleop (手动指令)", False,
+                hint="勾选后停止指令重采样，下方滑块直接驱动 commands。",
+            )
+            vx_slider = server.gui.add_slider(
+                "vx", min=float(vel_limit[0, 0]), max=float(vel_limit[1, 0]),
+                step=0.05, initial_value=0.0,
+            )
+            yaw_slider = server.gui.add_slider(
+                "yaw", min=float(vel_limit[0, 2]), max=float(vel_limit[1, 2]),
+                step=0.1, initial_value=0.0,
+            )
+            height_slider = None
+            if height_limit is not None:
+                height_slider = server.gui.add_slider(
+                    "height", min=float(np.asarray(height_limit)[0]),
+                    max=float(np.asarray(height_limit)[1]),
+                    step=0.005, initial_value=float(np.asarray(height_limit)[1]),
+                )
+            jump_button = server.gui.add_button("Jump")
+
+            @jump_button.on_click
+            def _on_jump(_event: Any) -> None:
+                teleop_state["jump_hold"] = int(teleop_state.get("jump_hold_steps", _PLAY_TELEOP_JUMP_HOLD_STEPS))
+
+            status_text = server.gui.add_text(
+                "server sees", "teleop=off", disabled=True,
+                hint="服务端每步实际读到的值；如果这里不跟着变，说明 GUI 状态没传到 Python。",
+            )
+
+            @teleop_toggle.on_update
+            def _on_toggle_event(_event: Any) -> None:
+                # 诊断用：只要浏览器勾选/取消能打到这里，说明 浏览器→Python 事件通道是通的。
+                print(f"[play_viser] checkbox event -> {teleop_toggle.value}")
+
+        teleop_handles.update(
+            toggle=teleop_toggle, vx=vx_slider, yaw=yaw_slider,
+            height=height_slider, jump=jump_button,
+            status=status_text,
+        )
+        # 键盘走进程内全局钩子，不依赖 viser 的浏览器事件通道。
+        _start_keyboard_teleop(env, teleop_state, cfg, teleop_handles)
+    else:
+        print("[play_viser] Teleop 面板未创建：该 task 没有 cfg.commands.vel_limit。")
 
     controls = PlaybackControls(
         paused=bool(getattr(args, "start_paused", False)),
@@ -384,6 +801,17 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig) -> None:
 
     playback_session.reset()
 
+    follow_enabled = bool(camera_follow_cb.value)
+    follow_state: dict[str, Any] = {"enabled": follow_enabled, "last_base": None}
+    if follow_enabled:
+        for entry in scene_entries["value"]:
+            entry["focus_body_id"] = _resolve_follow_body_id(entry["model"], cfg)
+        print(
+            "[play_viser] 相机跟随机器人已启用 "
+            f"(body id = {[e.get('focus_body_id') for e in scene_entries['value']]})；"
+            "关闭：interactive.camera_follow_body=false"
+        )
+
     print(f"[play_viser] Server running at http://localhost:{port}")
     print(f"[play_viser] {num_envs} environment(s) loaded. Open browser to view.")
     if display_mode["value"] == "all":
@@ -400,15 +828,30 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig) -> None:
             while True:
                 t0 = time.perf_counter()
 
+                # 运行时可切换相机跟随；切换瞬间重置基准，避免位置跳变。
+                _follow_now = bool(camera_follow_cb.value)
+                if _follow_now != follow_state["enabled"]:
+                    follow_state["enabled"] = _follow_now
+                    follow_state["last_base"] = None
+                    follow_state["pending"] = np.zeros(3, dtype=np.float64)
+                    print(f"[play_viser] 相机跟随 {'ON' if _follow_now else 'OFF'}")
+
                 controls.set_speed(float(speed_slider.value))
+                _write_teleop_commands(env, teleop_handles, teleop_state)
                 playback_session.advance(controls)
 
                 physics_batch = playback_session.physics_state()
                 for entry in scene_entries["value"]:
                     phys = physics_batch[int(entry["runtime_env_idx"])].astype(np.float64)
                     mujoco.mj_setState(entry["model"], entry["data"], phys, state_spec)
-                    mujoco.mj_forward(entry["model"], entry["data"])
+                    # 显示模型只做正运动学（算出 geom_xpos/geom_xmat 供渲染）。
+                    # 不用 mj_forward：它会顺带跑碰撞和约束求解，在视觉场景上纯属浪费，
+                    # 而且视觉模型本来就不该出现在任何碰撞路径里——物理碰撞始终由
+                    # backend 的物理模型负责，这里的 data 只用于显示。
+                    mujoco.mj_kinematics(entry["model"], entry["data"])
                     entry["scene"].update(entry["data"])
+                    if follow_state["enabled"]:
+                        _update_follow_camera(entry, server, follow_state)
 
                 # Real-time pacing
                 target_dt = controls.target_dt(ctrl_dt)
@@ -481,11 +924,32 @@ def _build_play_args(cfg: DictConfig) -> PlayInteractiveArgs:
     )
 
 
-@hydra.main(version_base="1.3", config_path="../conf/ppo", config_name="config")
-def main(cfg: DictConfig) -> None:
+def _parse_cli(argv: Sequence[str]) -> tuple[str, list[str]]:
+    """Split ``--algo`` from the Hydra overrides passed to this script."""
+    parser = argparse.ArgumentParser(
+        prog="play_viser.py",
+        description="Open a browser (viser) viewer for a policy playback config.",
+    )
+    parser.add_argument(
+        "--algo",
+        choices=SUPPORTED_INTERACTIVE_ALGOS,
+        default="ppo",
+        help="Config group to read; selects conf/<algo> and its algo runtime.",
+    )
+    parser.add_argument("overrides", nargs=argparse.REMAINDER, help="Hydra overrides.")
+    namespace = parser.parse_args(list(argv))
+    overrides = [str(item) for item in namespace.overrides]
+    if overrides and overrides[0] == "--":
+        overrides = overrides[1:]
+    return str(namespace.algo), overrides
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    algo, overrides = _parse_cli(sys.argv[1:] if argv is None else argv)
+    cfg = _compose_interactive_config(algo, overrides)
     if str(cfg.training.sim_backend) != "mujoco":
         raise ValueError("play_viser.py only supports MuJoCo backend; use task=<task>/mujoco.")
-    play_viser(_build_play_args(cfg), cfg)
+    play_viser(_build_play_args(cfg), cfg, algo=algo)
 
 
 if __name__ == "__main__":

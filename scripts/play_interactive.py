@@ -179,6 +179,7 @@ class PlayInteractiveArgs:
     use_env_visual_model: bool
     speed: float
     start_paused: bool
+    viewer_shadow: bool = False
     keyboard: bool = False
     keyboard_step_lin: float = 0.1
     keyboard_step_ang: float = 0.2
@@ -1265,7 +1266,7 @@ def play_interactive(args, cfg: DictConfig | None = None, *, algo: str | None = 
 
             env_cfg_override = build_offpolicy_env_cfg_override(algo, cfg)
         else:
-            env_cfg_override = _backend_adapter(cfg, algo_name=algo).build_task_env_cfg_override()
+            env_cfg_override = _backend_adapter(cfg, algo_name=algo).build_play_env_cfg_override()
         try:
             return create_env(
                 cfg,
@@ -1419,6 +1420,17 @@ def play_interactive(args, cfg: DictConfig | None = None, *, algo: str | None = 
     # Dedicated MjData for the viewer (never touches the rollout workers)
     use_env_visual_model = bool(getattr(args, "use_env_visual_model", True))
     mj_model = _load_viewer_model(env, use_env_visual_model=use_env_visual_model)
+
+    # 阴影要额外把场景几何再渲一遍到 shadow map。大网格视觉场景(例如 RMUC2027 赛场
+    # 147 mesh / 372 万三角面)下这一遍占总渲染时间约 64%(实测 33.9ms → 12.8ms)。
+    # 关掉光源的 castshadow 与 scene flag mjRND_SHADOW=0 等价(实测差异 0.2%)，
+    # 且不需要访问 viewer 内部的 MjvScene。由 interactive.viewer_shadow 控制。
+    if not bool(getattr(args, "viewer_shadow", False)):
+        mj_model.light_castshadow[:] = 0
+        print(
+            "[play_interactive] Shadow disabled (interactive.viewer_shadow=false): "
+            "大网格场景可省约 2.6x 渲染时间。"
+        )
 
     viz_data = mujoco.MjData(mj_model)
     state_spec = mujoco.mjtState.mjSTATE_FULLPHYSICS
@@ -1842,6 +1854,7 @@ def _build_play_args(cfg: DictConfig, *, algo: str = "ppo") -> PlayInteractiveAr
         use_env_visual_model=bool(cfg.interactive.use_env_visual_model),
         speed=float(OmegaConf.select(cfg, "interactive.speed", default=1.0)),
         start_paused=bool(OmegaConf.select(cfg, "interactive.start_paused", default=False)),
+        viewer_shadow=bool(OmegaConf.select(cfg, "interactive.viewer_shadow", default=False)),
         keyboard=bool(OmegaConf.select(cfg, "interactive.keyboard", default=False)),
         keyboard_step_lin=float(
             OmegaConf.select(cfg, "interactive.keyboard_step_lin", default=0.1)

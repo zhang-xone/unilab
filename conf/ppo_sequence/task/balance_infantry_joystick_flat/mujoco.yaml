@@ -52,19 +52,22 @@ env:
     #model_file: src/unilab/assets/robots/balance_infantry/balance_infantry.xml
     #model_file: src/unilab/assets/robots/balance_infantry/scene_flat.xml
     #model_file: src/unilab/assets/robots/balance_infantry/scene_step.xml
-    #model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027.xml
+    model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027.xml
     # 想换回地形课程：注释掉 model_file 和 visual_model_file，然后把下面 terrain 解开
-    terrain:
-      generator:
-        curriculum: true
-        size: [8.0, 8.0]
-        num_rows: 6
-        num_cols: 6
-        border_width: 1.0
-        add_lights: true
-        horizontal_scale: 0.1
-      hfield_name: terrain_hfield
-      geom_name: floor
+    # 注意：model_file 与 terrain 互斥。启用 model_file 时必须注释掉 terrain 块，
+    # 否则会触发地形物化 → 临时 XML → 绕过 scene_rmuc2027.mjb 缓存 → 从 XML 重编 57k geom
+    # （约 14 分钟，且当前会因 hfield 相对路径报错失败）。
+    # terrain:
+    #   generator:
+    #     curriculum: true
+    #     size: [8.0, 8.0]
+    #     num_rows: 6
+    #     num_cols: 6
+    #     border_width: 1.0
+    #     add_lights: true
+    #     horizontal_scale: 0.1
+    #   hfield_name: terrain_hfield
+    #   geom_name: floor
     # terrain: ~
     # fragment_files: []
     # 渲染专用场景(191 个 geom)。不设置则用 model_file 渲染(5.7 万 geom，会卡)

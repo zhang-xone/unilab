@@ -253,6 +253,7 @@ class PPOAlgorithmConfig:
     metrics_interval: int = 8
     finite_check_interval: int = 8
     enable_compile: bool = True
+    encoder_vel_start: int = 20
     warmup_strict_iters: int = 10
     warmup_metrics_interval: int = 2
     warmup_finite_check_interval: int = 2

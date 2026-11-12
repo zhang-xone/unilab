@@ -27,6 +27,7 @@ class PPO:
         learning_rate=1e-3,
         extra_learning_rate=1e-3,
         encoder_grad_norm=0.1,
+        encoder_vel_start=20,
         max_grad_norm=1.0,
         use_clipped_value_loss=True,
         schedule="fixed",
@@ -35,6 +36,8 @@ class PPO:
         device="cpu",
     ):
         self.device = device
+        # critic_obs 中速度真值 [vx,vy,vz] 的起始下标（随 obs 布局变化，禁止硬编码）
+        self.encoder_vel_start = int(encoder_vel_start)
 
         self.desired_kl = desired_kl
         self.kl_decay = max(kl_decay, 0)
@@ -258,6 +261,7 @@ class PPO:
         num_updates_extra = 0
         mean_extra_loss = 0
         extra_metrics = {}
+        vel_start = self.encoder_vel_start
         if self.extra_optimizer is not None:
             generator = self.storage.encoder_mini_batch_generator(
                 self.num_mini_batches, self.num_learning_epochs
@@ -267,7 +271,7 @@ class PPO:
                     latent_batch = self.actor_critic.encode(obs_history_batch)
                     vel_scale = 3.0  # normalize velocity to ~[-1, 1]
                     vel_est_loss = (
-                        (latent_batch[:, :3] - critic_obs_batch[:, 20:23] / vel_scale).pow(2).mean()
+                        (latent_batch[:, :3] - critic_obs_batch[:, vel_start:vel_start + 3] / vel_scale).pow(2).mean()
                     )
                     if self.actor_critic.latent_dim > 3:
                         obs_denoise_loss = (
@@ -290,7 +294,7 @@ class PPO:
                 mean_extra_loss += extra_loss.item()
                 with torch.no_grad():
                     for i, name in enumerate(["vx", "vy", "vz"]):
-                        axis_mse = (latent_batch[:, i] * vel_scale - critic_obs_batch[:, 20 + i]).pow(2).mean().item()
+                        axis_mse = (latent_batch[:, i] * vel_scale - critic_obs_batch[:, vel_start + i]).pow(2).mean().item()
                         extra_metrics.setdefault(f"encoder_rmse_{name}", []).append(axis_mse ** 0.5)
                 num_updates_extra += 1
 

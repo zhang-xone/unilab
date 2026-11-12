@@ -8,10 +8,11 @@ PYTHONUNBUFFERED=1 uv run train \
   --algo ppo_sequence \
   --task balance_infantry_jump_fudan_flat \
   --sim mujoco \
-  algo.max_iterations=6000 \
+  algo.max_iterations=10000 \
   algo.num_steps_per_env=48 \
   training.no_play=true \
   training.logger=tensorboard
+  
   rc=$?
   sync
   echo "[$(date '+%F %T')] 训练结束 rc=$rc，1 分钟后关机"
@@ -20,6 +21,7 @@ PYTHONUNBUFFERED=1 uv run train \
   balance_infantry_jumpv0_flat
   balance_infantry_joystick_flat
   balance_infantry_jump_fudan_flat
+  balance_infantry_jump_power_flat
   balance_infantry_jumpv0_flat_pretrain
   balance_infantry_joystick_vmc_flat
   motrix mujoco
@@ -27,9 +29,9 @@ PYTHONUNBUFFERED=1 uv run train \
   --algo ppo_sequence \
   --task  balance_infantry_jump_fudan_flat \
   --sim mujoco \
-  algo.load_run="2026-10-29_14-29-31_mujoco" \
+  algo.load_run="2026-11-07_15-57-59_mujoco" \
   algo.checkpoint=-1 \
-  algo.max_iterations=6000 \
+  algo.max_iterations=8000 \
   algo.num_steps_per_env=48 \
   training.no_play=true\
   training.logger=tensorboard
@@ -41,7 +43,7 @@ uv run scripts/play_interactive.py \
   --task balance_infantry_jump_fudan_flat \
   --sim mujoco \
   algo.load_run=-1\
-  algo.checkpoint=5500 \
+  algo.checkpoint=-1 \
   interactive.action_mode=policy \
   interactive.keyboard=true \
   +interactive.require_keyboard_command_obs=false \
@@ -50,6 +52,15 @@ uv run scripts/play_interactive.py \
   algo.num_envs=1 \
   training.device=null \
   interactive.speed=1.0
+
+  uv run --no-sync scripts/play_viser.py --algo ppo_sequence \
+  task=balance_infantry_jump_fudan_flat/mujoco \
+  viser.max_envs=1 viser.port=8080 \
+  algo.load_run=-1 \
+  algo.checkpoint=-1 \
+  interactive.action_mode=policy \
+  +env.max_episode_seconds=999999 \
+  env.debug_enabled=false \
 
  uv run eval --algo ppo_sequence --task balance_infantry_joystick_flat --sim mujoco --load-run 2026-10-11_19-41-20_mujoco\
   --render-mode record

@@ -71,6 +71,9 @@ def stack_joint_sensors(backend, suffix: str, *, dtype: np.dtype | type) -> np.n
 class NoiseConfig(BaseNoiseConfig):
     scale_vmc_phi0: float = 0.008
     scale_vmc_L0: float = 0.003
+    # 轮子功率观测 P̂/P_ref 的白噪声（均匀 ±scale）；0=不加。
+    # 0.02 对应 ±2 W，用于吸收电流采样/系数误差的量级。
+    scale_wheel_power: float = 0.0
     # θ̇ / L̇₀ 的噪声: 刻意不启用。
     # 29 维 actor 观测不含这两列 (critic 用 noisy=False)，加噪只会在
     # _vmc_obs_columns 里算完丢弃。要启用必须把这两列加进 actor 观测

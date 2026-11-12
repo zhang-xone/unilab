@@ -47,6 +47,25 @@ class CurriculumManager:
         self._cmd_demote_count = 0
         self._init_yaw_range = float(getattr(self._cfg.commands, "initial_yaw_range", 1.0))
 
+        # ── yaw 与 vx 同步到顶 ──
+        # vx 每次晋级 ×1.2（与 _cmd_apply_promotion 的 high*0.2 一致），从课程初始上界
+        # 到 vel_limit 上限需要 n 次；yaw 每次晋级走 (yaw_max - yaw_init) / n，
+        # 于是「vx 到顶的那一次晋级」yaw 也刚好到顶，不用额外次数去追。
+        _promote_ratio = 1.2
+        _vx_init_high = float(self._cmd_vel_range_env[0, 1])
+        _vx_max = float(self._cmd_vel_curriculum_max)
+        if _vx_max > _vx_init_high + 1e-9:
+            _promote_needed = max(
+                1, int(np.ceil(np.log(_vx_max / _vx_init_high) / np.log(_promote_ratio)))
+            )
+        else:
+            _promote_needed = 1
+        self._cmd_promote_needed = _promote_needed
+        self._cmd_yaw_step = max(
+            0.0,
+            (float(self._cmd_yaw_curriculum_max) - self._init_yaw_range) / _promote_needed,
+        )
+
         self._curriculum_good_accum = 0.0
         self._curriculum_step_accum = 0.0
         self._curriculum_episode_count = 0
@@ -345,7 +364,7 @@ class CurriculumManager:
             1.0,
             self._cmd_vel_curriculum_max,
         )
-        yaw_step = 0.6
+        yaw_step = self._cmd_yaw_step  # (yaw_max - yaw_init) / vx 到顶所需晋级次数
         self._cmd_yaw_range_env[env_ids, 0] = np.clip(
             self._cmd_yaw_range_env[env_ids, 0] - yaw_step,
             -self._cmd_yaw_curriculum_max,
@@ -371,7 +390,7 @@ class CurriculumManager:
             1.0,
             self._cmd_vel_curriculum_max,
         )
-        yaw_step = 0.6
+        yaw_step = self._cmd_yaw_step  # (yaw_max - yaw_init) / vx 到顶所需晋级次数
         self._cmd_yaw_range_env[env_ids, 0] = np.clip(
             self._cmd_yaw_range_env[env_ids, 0] + yaw_step,
             -self._cmd_yaw_curriculum_max,

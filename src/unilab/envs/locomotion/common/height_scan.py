@@ -223,6 +223,30 @@ def combined_height_scan_obs(
     return np.asarray(heights * scan_cfg.scale, dtype=get_global_dtype())
 
 
+def terrain_height_below_base(env: Any, scan_cfg: HeightScanConfig | None = None) -> np.ndarray:
+    """World z of the terrain surface directly below each base.
+
+    Uses the same sampler and the same x/y as ``combined_base_height_from_scan``,
+    but returns the surface z itself instead of a base-relative height.
+
+    Prefer this over ``base_z - combined_base_height_from_scan(...)``: that
+    subtraction mixes two base-z sources (the ``base_pos`` sensor vs. the backend
+    qpos view), which pulls the recovered ground z away from the real surface.
+
+    Falls back to world z = 0 when no terrain sampler is attached (flat scene),
+    matching the old ``base_z - base_z`` behaviour.
+    """
+    if scan_cfg is None:
+        scan_cfg = getattr(env._cfg, "terrain_scan", None)
+    base_pos = np.asarray(env._backend.get_base_pos(), dtype=get_global_dtype())
+    num_obs = int(base_pos.shape[0])
+    sampler = getattr(env, "_terrain_surface_sampler", None)
+    if num_obs == 0 or sampler is None:
+        return np.zeros((num_obs,), dtype=get_global_dtype())
+    heights = sampler.sample_height(base_pos[:, :2])
+    return np.asarray(heights, dtype=get_global_dtype())
+
+
 def combined_base_height_from_scan(env: Any, scan_cfg: HeightScanConfig | None = None) -> np.ndarray:
     """Estimate base-relative height using the surface sampler.
 

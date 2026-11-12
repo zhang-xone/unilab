@@ -35,6 +35,7 @@ algo:
     entropy_coef: 0.01
     learning_rate: 1.0e-3
     extra_learning_rate: 1.0e-3
+    encoder_vel_start: 20      # critic_obs 中 [vx,vy,vz] 真值的起始下标（随 env 观测布局变化）
     max_grad_norm: 1.0
     use_clipped_value_loss: true
     schedule: fixed
@@ -117,9 +118,12 @@ interactive:
   use_env_visual_model: true
   speed: 1.0
   start_paused: false
+  # 阴影会把场景几何再渲一遍到 shadow map。RMUC2027 视觉场景(147 mesh / 372 万三角面)
+  # 实测占渲染 64%：开 33.9ms → 关 12.8ms。关掉等价于 scene flag mjRND_SHADOW=0。
+  viewer_shadow: false
   keyboard: false
-  keyboard_step_lin: 0.1
-  keyboard_step_ang: 0.2
+  keyboard_step_lin: 0.5
+  keyboard_step_ang: 0.5
   mouse_yaw: false
   mouse_yaw_sensitivity: 0.015
   mouse_yaw_decay: 0.85

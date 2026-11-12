@@ -36,14 +36,16 @@ class BackendAdapter:
         return env_cfg_override
 
     def build_play_env_cfg_override(self) -> dict[str, Any]:
-        """Build play-mode overrides from an optional backend-agnostic play profile."""
+        """Build the env cfg override for any playback env.
+
+        Called only from playback env construction: ``play_only=true`` runs *and*
+        the post-training playback (``training.play_only=false``), so the play
+        profile must not depend on ``training.play_only`` — otherwise the video
+        rendered after a finished run silently keeps the training terrain.
+        """
         env_cfg_override = self.build_task_env_cfg_override()
         play_profile = getattr(self.cfg, "play_profile", None)
-        if (
-            play_profile is None
-            or not getattr(play_profile, "enabled", False)
-            or not self.cfg.training.play_only
-        ):
+        if play_profile is None or not getattr(play_profile, "enabled", False):
             return env_cfg_override
 
         env_profile = getattr(play_profile, "env", None)
@@ -74,7 +76,24 @@ class BackendAdapter:
         return env_cfg_override
 
     def _apply_env_profile(self, env_cfg_override: dict[str, Any], env_profile: Any) -> None:
-        env_cfg_override.update(self._to_plain_dict(env_profile))
+        self._deep_merge_into(env_cfg_override, self._to_plain_dict(env_profile))
+
+    @staticmethod
+    def _deep_merge_into(dst: dict[str, Any], src: dict[str, Any]) -> None:
+        """Recursively merge ``src`` into ``dst``.
+
+        Play profiles usually override a single leaf (e.g.
+        ``env.scene.terrain.generator.num_rows``). Merging nested dicts key by key
+        keeps every task-YAML field the profile does not mention — a plain
+        ``dict.update`` would replace the whole ``scene``/``terrain`` subtree and
+        silently drop ``hfield_name``, ``geom_name``, ``model_file`` ...
+        """
+        for key, value in src.items():
+            target = dst.get(key)
+            if isinstance(value, dict) and isinstance(target, dict):
+                BackendAdapter._deep_merge_into(target, value)
+            else:
+                dst[key] = value
 
     def _resolve_root_relative_path(self, path_value: str) -> str:
         candidate = Path(path_value)
