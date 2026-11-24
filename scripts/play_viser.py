@@ -30,6 +30,7 @@ Camera controls (browser):
 """
 
 import argparse
+import math
 import sys
 import time
 from collections.abc import Sequence
@@ -171,6 +172,54 @@ def _load_env_playback_model(env: Any, env_index: int) -> mujoco.MjModel:
     return visual_model
 
 
+def _clamp(value: float, lo: float, hi: float) -> float:
+    """把 *value* 夹到 ``[lo, hi]``。"""
+    return float(min(max(float(value), float(lo)), float(hi)))
+
+
+def _screen_width(default: int = 1920) -> int:
+    """探测屏幕宽度（绝对 yaw 要用它把光标 x 归一化）。拿不到就用 *default*。"""
+    try:
+        import tkinter as tk
+
+        root = tk.Tk()
+        root.withdraw()
+        width = int(root.winfo_screenwidth())
+        root.destroy()
+        return width if width > 0 else int(default)
+    except Exception:
+        return int(default)
+
+
+def _absolute_yaw(
+    cursor_x: float,
+    screen_width: int,
+    yaw_limit: float,
+    *,
+    invert: bool = False,
+) -> float:
+    """把光标 x 映射成绝对 yaw：屏幕中线 = 0，左右边缘 = ±``yaw_limit``。
+
+    和相对累加（``yaw -= dx * sens``）不同，这里**不看位移**，只看光标现在在哪，
+    所以不需要回中：把鼠标放回屏幕中间，yaw 就是 0。
+
+    Args:
+        cursor_x: 光标横坐标（像素）。
+        screen_width: 屏幕宽度（像素）。
+        yaw_limit: 边缘处的 yaw 上限（rad/s）。
+        invert: 为 True 时左右反向。
+
+    Returns:
+        夹到 ``[-yaw_limit, yaw_limit]`` 的 yaw。
+    """
+    half = max(float(screen_width), 1.0) / 2.0
+    frac = (float(cursor_x) - half) / half
+    frac = min(max(frac, -1.0), 1.0)
+    # 和原来的相对模式保持同一手感：鼠标往右 = yaw 变负
+    yaw = frac * float(yaw_limit) if invert else -frac * float(yaw_limit)
+    return float(yaw)
+
+
 def _scene_offset(offset_xy: np.ndarray) -> tuple[float, float, float]:
     """Convert a 2D grid offset into a 3D scene offset.
 
@@ -236,8 +285,11 @@ def _start_keyboard_teleop(
             jump_steps = max(int(round(float(_hold_t) / _dt)), 1)
     state["jump_hold_steps"] = jump_steps
 
-    mouse_sens = float(OmegaConf.select(cfg, "interactive.mouse_yaw_sensitivity", default=0.015))
-    mouse_decay = float(OmegaConf.select(cfg, "interactive.mouse_yaw_decay", default=0.85))
+    screen_width = int(
+        OmegaConf.select(cfg, "interactive.mouse_yaw_screen_width", default=0) or 0
+    )
+    if screen_width <= 0:
+        screen_width = _screen_width()
 
     # 只存控制状态；数值统一放在 handles 里。
     kb: dict[str, Any] = {
@@ -246,20 +298,30 @@ def _start_keyboard_teleop(
         "_last_x": None,
         "_last_move_t": 0.0,
         "_tick": 0,
-        "mouse_decay": mouse_decay,
+        # 绝对模式：yaw = f(光标 x)，屏幕中线 = 0，不需要回中。
+        "mouse_screen_w": screen_width,
+        "mouse_invert": bool(
+            OmegaConf.select(cfg, "interactive.mouse_yaw_invert", default=False)
+        ),
+        "mouse_yaw_limit": float(vel[1, 2]),
+        "_mouse_ctl": mouse_mod.Controller(),
     }
     state["kb"] = kb
 
     h_lo = float(np.asarray(height_limit)[0]) if height_limit is not None else 0.0
     h_hi = float(np.asarray(height_limit)[1]) if height_limit is not None else 0.0
 
-    def _clamp(value: float, lo: float, hi: float) -> float:
-        return float(min(max(value, lo), hi))
-
     def _height_handle() -> Any | None:
         return handles.get("height")
 
+    def _teleop_on() -> bool:
+        """Teleop 勾选框状态：不勾时键盘/鼠标一律不接管（走环境自己的自动命令）。"""
+        h = handles.get("toggle")
+        return bool(h.value) if h is not None else False
+
     def on_press(key: Any) -> None:
+        if not _teleop_on():
+            return
         # 方向键映射到 TGFH，保留旧手感。
         char = getattr(key, "char", None)
         if key == kb_mod.Key.up:
@@ -290,7 +352,14 @@ def _start_keyboard_teleop(
             _h.value = _clamp(float(_h.value) - step_h, h_lo, h_hi)
         elif char in ("m", "M"):
             kb["mouse_yaw"] = not kb["mouse_yaw"]
-            print(f"[play_viser] 鼠标 yaw {'ON' if kb['mouse_yaw'] else 'OFF'}（移动鼠标转向，停手回中）")
+            _cb = handles.get("mouse_yaw")
+            if _cb is not None:
+                _cb.value = bool(kb["mouse_yaw"])
+            print(
+                f"[play_viser] 鼠标 yaw {'ON' if kb['mouse_yaw'] else 'OFF'}"
+                f"（绝对模式：屏幕中线=0，左右边缘=±{float(kb.get('mouse_yaw_limit', 0.0)):.1f} rad/s，"
+                f"屏幕宽 {int(kb.get('mouse_screen_w', 0))}px）"
+            )
             moved = False
         elif key in (kb_mod.Key.enter, kb_mod.Key.backspace):
             handles["vx"].value = 0.0
@@ -306,32 +375,12 @@ def _start_keyboard_teleop(
                 f"h={float(_h.value) if _h is not None else None}"
             )
 
-    def on_move(x: Any, y: Any) -> None:
-        # M 打开后光标一动 yaw 就跟；停手由主循环按 mouse_decay 衰减回中。
-        if not kb["mouse_yaw"]:
-            kb["_last_x"] = x
-            return
-        if kb["_last_x"] is not None:
-            dx = float(x) - float(kb["_last_x"])
-            if abs(dx) > 0.5:
-                handles["yaw"].value = _clamp(
-                    float(handles["yaw"].value) - dx * mouse_sens, vel[0, 2], vel[1, 2]
-                )
-                kb["active"] = True
-        kb["_last_x"] = x
-        kb["_last_move_t"] = time.monotonic()
-
     listener = kb_mod.Listener(on_press=on_press)
     listener.daemon = True
     listener.start()
 
-    mouse_listener = mouse_mod.Listener(on_move=on_move)
-    mouse_listener.daemon = True
-    mouse_listener.start()
-
     state["listener"] = listener
-    state["mouse_listener"] = mouse_listener
-    print("[play_viser] 键盘: T/G 前后, F/H 转向, J 跳, Y/U 高度, M 鼠标yaw, Enter 清零")
+    print("[play_viser] 键盘: T/G 前后, F/H 转向, J 跳, Y/U 高度, M 鼠标yaw(绝对), Enter 清零")
     return listener
 
 
@@ -347,6 +396,23 @@ def _resolve_follow_body_id(model: Any, cfg: DictConfig) -> int:
     return 1 if model.nbody > 1 else -1
 
 
+def _pick_follow_entry(
+    entries: list[dict[str, Any]], mode: str, selected_visible_idx: int
+) -> dict[str, Any] | None:
+    """挑出相机该跟的那个入口。
+
+    之前是"每个 slot 都调一次"并共用一个 last_base：all 模式下 16 个 slot 交替把
+    ``(本slot位置 - 上个slot位置)`` 累加进 pending，相机被推来推去，等于完全不跟。
+    现在只跟一个：single 模式跟当前选中，all 模式跟 slot 0。
+    """
+    if not entries:
+        return None
+    if mode == "single":
+        idx = min(max(int(selected_visible_idx), 0), len(entries) - 1)
+        return entries[idx]
+    return entries[0]
+
+
 def _update_follow_camera(entry: dict[str, Any], server: Any, state: dict[str, Any]) -> None:
     """Translate the client camera with the robot so it stays in view.
 
@@ -356,7 +422,10 @@ def _update_follow_camera(entry: dict[str, Any], server: Any, state: dict[str, A
     body_id = int(entry.get("focus_body_id", -1))
     if body_id < 0:
         return
-    base = np.asarray(entry["data"].xpos[body_id], dtype=np.float64)
+    # all 模式下每个 slot 都带渲染偏移，跟随必须用"画在屏幕上的"位置，
+    # 否则相机会跟着未偏移的原始坐标跑，越跟越偏。
+    offset = np.asarray(entry.get("position_offset", np.zeros(3)), dtype=np.float64)
+    base = np.asarray(entry["data"].xpos[body_id], dtype=np.float64) + offset
     last = state.get("last_base")
     if last is None:
         state["last_base"] = base
@@ -406,14 +475,32 @@ def _write_teleop_commands(env: Any, handles: dict[str, Any], state: dict[str, A
         return
 
     kb = state.get("kb")
-    # 鼠标 yaw 回中：只在光标停止移动超过 80ms 后才衰减，避免和跟手冲突。
-    if kb is not None and kb.get("mouse_yaw"):
-        kb["_tick"] = int(kb.get("_tick", 0)) + 1
-        _idle = time.monotonic() - float(kb.get("_last_move_t", 0.0))
-        if _idle > 0.08 and int(kb["_tick"]) % 10 == 0 and abs(float(handles["yaw"].value)) > 0.01:
-            handles["yaw"].value = float(handles["yaw"].value) * float(kb.get("mouse_decay", 0.85))
-    kb_on = bool(kb is not None and kb.get("active"))
-    enabled = bool(handles["toggle"].value) or kb_on
+    if kb is not None:
+        # 勾选框是唯一数据源；M 键会把它写成同值，所以两边不会打架。
+        _cb = handles.get("mouse_yaw")
+        kb["mouse_yaw"] = bool(_cb.value) if _cb is not None else bool(kb.get("mouse_yaw"))
+        # 绝对模式：yaw 由光标当前位置决定，屏幕中线 = 0，不看位移、不回中。
+        if kb["mouse_yaw"] and bool(handles["toggle"].value):
+            _ctl = kb.get("_mouse_ctl")
+            if _ctl is not None:
+                try:
+                    _cx = float(_ctl.position[0])
+                except Exception:
+                    _cx = None
+                if _cx is not None:
+                    _yaw_abs = _absolute_yaw(
+                        _cx,
+                        int(kb.get("mouse_screen_w", 1920)),
+                        float(kb.get("mouse_yaw_limit", 8.0)),
+                        invert=bool(kb.get("mouse_invert", False)),
+                    )
+                    _lo = getattr(handles["yaw"], "min", None)
+                    _hi = getattr(handles["yaw"], "max", None)
+                    if _lo is None or _hi is None:
+                        _lo, _hi = -1e9, 1e9
+                    handles["yaw"].value = _clamp(_yaw_abs, float(_lo), float(_hi))
+    # 只看勾选框：不勾时键盘/鼠标不影响命令，环境按自己的 resampling 跑自动命令。
+    enabled = bool(handles["toggle"].value)
     tick = int(state.get("tick", 0)) + 1
     state["tick"] = tick
 
@@ -477,6 +564,45 @@ def _write_teleop_commands(env: Any, handles: dict[str, Any], state: dict[str, A
     state["last_written"] = command_arr[0].copy()
 
 
+def _plan_env_layout(models: list[Any], spacing: float) -> list[dict[str, Any]]:
+    """决定每个 slot 的渲染偏移 / 是否跳过世界几何。
+
+    所有 env 共用同一个 ``MjModel``（同一张地形、同一套机器人）时，正确画法是
+    **地形只画一份、机器人各按自己的 qpos 画在同一个世界里**（就是 MuJoCo viewer
+    的效果），而不是"每个 slot 复制整套模型再按网格错开"——后者会让 16 张 82×34 m
+    的地形叠在一起。模型互不相同时退回旧的网格排列。
+
+    Args:
+        models: 每个可见 slot 的 playback model。
+        spacing: 网格排列时相邻 slot 的间距（米）。
+
+    Returns:
+        每个 slot 一个字典：``offset`` / ``skip_world_geoms`` / ``render_plane``。
+    """
+    count = len(models)
+    if count == 0:
+        return []
+    shared_model = count > 1 and all(model is models[0] for model in models)
+    if shared_model:
+        return [
+            {
+                "offset": (0.0, 0.0, 0.0),
+                "skip_world_geoms": idx > 0,
+                "render_plane": idx == 0,
+            }
+            for idx in range(count)
+        ]
+    offsets = get_grid_offsets(count, spacing=spacing)
+    return [
+        {
+            "offset": _scene_offset(offsets[idx]),
+            "skip_world_geoms": False,
+            "render_plane": idx == 0,
+        }
+        for idx in range(count)
+    ]
+
+
 def _build_scene_entries(
     server: Any,
     env: Any,
@@ -508,6 +634,7 @@ def _build_scene_entries(
             {
                 "slot_idx": selected_visible_idx,
                 "runtime_env_idx": env_idx,
+                "position_offset": np.zeros(3, dtype=np.float64),
                 "model": mj_model,
                 "data": mujoco.MjData(mj_model),
                 "scene": MujocoViserScene(server, mj_model, name_prefix="/mujoco/single"),
@@ -515,22 +642,26 @@ def _build_scene_entries(
         )
         return entries
 
-    offsets = get_grid_offsets(visible_envs, spacing=spacing)
+    models = [_load_env_playback_model(env, int(idx)) for idx in visible_env_indices]
+    layout = _plan_env_layout(models, spacing)
     for local_idx, env_idx in enumerate(visible_env_indices):
         env_idx = int(env_idx)
-        mj_model = _load_env_playback_model(env, env_idx)
+        mj_model = models[local_idx]
+        slot = layout[local_idx]
         entries.append(
             {
                 "slot_idx": local_idx,
                 "runtime_env_idx": env_idx,
+                "position_offset": np.asarray(slot["offset"], dtype=np.float64),
                 "model": mj_model,
                 "data": mujoco.MjData(mj_model),
                 "scene": MujocoViserScene(
                     server,
                     mj_model,
                     name_prefix=f"/mujoco/env_{local_idx}",
-                    position_offset=_scene_offset(offsets[local_idx]),
-                    render_plane=(local_idx == 0),
+                    position_offset=slot["offset"],
+                    render_plane=bool(slot["render_plane"]),
+                    skip_world_geoms=bool(slot["skip_world_geoms"]),
                 ),
             }
         )
@@ -664,7 +795,7 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig, *, algo: str = "ppo")
         )
         camera_follow_cb = server.gui.add_checkbox(
             "相机跟随",
-            bool(OmegaConf.select(cfg, "interactive.camera_follow_body", default=True)),
+            bool(OmegaConf.select(cfg, "interactive.camera_follow_body", default=False)),
             hint="跟随机器人平移；机器人不动时相机完全自由。",
         )
 
@@ -699,6 +830,10 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig, *, algo: str = "ppo")
                     step=0.005, initial_value=float(np.asarray(height_limit)[1]),
                 )
             jump_button = server.gui.add_button("Jump")
+            mouse_yaw_cb = server.gui.add_checkbox(
+                "鼠标yaw (M)", False,
+                hint="绝对模式：yaw 由光标位置决定，屏幕中线=0，左右边缘=±上限。",
+            )
 
             @jump_button.on_click
             def _on_jump(_event: Any) -> None:
@@ -717,6 +852,7 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig, *, algo: str = "ppo")
         teleop_handles.update(
             toggle=teleop_toggle, vx=vx_slider, yaw=yaw_slider,
             height=height_slider, jump=jump_button,
+            mouse_yaw=mouse_yaw_cb,
             status=status_text,
         )
         # 键盘走进程内全局钩子，不依赖 viser 的浏览器事件通道。
@@ -850,8 +986,13 @@ def play_viser(args: PlayInteractiveArgs, cfg: DictConfig, *, algo: str = "ppo")
                     # backend 的物理模型负责，这里的 data 只用于显示。
                     mujoco.mj_kinematics(entry["model"], entry["data"])
                     entry["scene"].update(entry["data"])
-                    if follow_state["enabled"]:
-                        _update_follow_camera(entry, server, follow_state)
+                # 只跟一个目标：逐 slot 调用会把不同机器人的位移混进同一个 pending。
+                if follow_state["enabled"]:
+                    _follow_entry = _pick_follow_entry(
+                        scene_entries["value"], display_mode["value"], env_idx["value"]
+                    )
+                    if _follow_entry is not None:
+                        _update_follow_camera(_follow_entry, server, follow_state)
 
                 # Real-time pacing
                 target_dt = controls.target_dt(ctrl_dt)

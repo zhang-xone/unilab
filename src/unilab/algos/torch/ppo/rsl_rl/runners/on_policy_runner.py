@@ -151,6 +151,8 @@ class OnPolicyRunner:
         tot_iter = self.current_learning_iteration + num_learning_iterations
         for it in range(self.current_learning_iteration, tot_iter):
             self.current_learning_iteration = it
+            if hasattr(self.alg, "set_iteration"):
+                self.alg.set_iteration(it)
             start = time.time()
             # terrain type curriculum
             if hasattr(self.env, "set_terrain_iteration"):
@@ -264,6 +266,9 @@ class OnPolicyRunner:
             "Loss/surrogate", locs["mean_surrogate_loss"], locs["it"]
         )
         self.writer.add_scalar("Loss/learning_rate", self.alg.learning_rate, locs["it"])
+        self.writer.add_scalar(
+            "Loss/entropy_coef", self.alg.current_entropy_coef(), locs["it"]
+        )
         self.writer.add_scalar("Policy/mean_noise_std", mean_std.item(), locs["it"])
         self.writer.add_scalar("Policy/mean_kl", locs["mean_kl"], locs["it"])
         self.writer.add_scalar("Perf/total_fps", fps, locs["it"])
@@ -298,6 +303,7 @@ class OnPolicyRunner:
                 f"""{'Encoder loss:':>{pad}} {locs['mean_extra_loss']:.4f}\n"""
                 f"""{'Encoder RMSE:':>{pad}} {locs['mean_extra_loss'] ** 0.5 * 3.0:.4f} m/s\n"""
                 f"""{'Mean action noise std:':>{pad}} {mean_std.item():.2f}\n"""
+                f"""{'Entropy coef (annealed):':>{pad}} {self.alg.current_entropy_coef():.5f}\n"""
                 f"""{'Mean reward:':>{pad}} {statistics.mean(locs['rewbuffer']):.2f}\n"""
                 f"""{'Mean length:':>{pad}} {statistics.mean(locs['lenbuffer']):.2f}\n"""
             )
@@ -375,6 +381,8 @@ class OnPolicyRunner:
             else:
                 self.alg.optimizer.load_state_dict(loaded_dict["optimizer_state_dict"])
         self.current_learning_iteration = loaded_dict["iter"]
+        if hasattr(self.alg, "set_iteration"):
+            self.alg.set_iteration(self.current_learning_iteration)
         return loaded_dict["infos"]
 
     def get_inference_policy(self, device=None):

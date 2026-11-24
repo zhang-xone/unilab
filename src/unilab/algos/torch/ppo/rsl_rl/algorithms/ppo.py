@@ -24,6 +24,9 @@ class PPO:
         lam=0.95,
         value_loss_coef=1.0,
         entropy_coef=0.0,
+        entropy_coef_end=None,
+        entropy_anneal_start=0,
+        entropy_anneal_iters=0,
         learning_rate=1e-3,
         extra_learning_rate=1e-3,
         encoder_grad_norm=0.1,
@@ -72,11 +75,39 @@ class PPO:
         self.num_mini_batches = num_mini_batches
         self.value_loss_coef = value_loss_coef
         self.entropy_coef = entropy_coef
+        # 熵系数退火：entropy_coef_end 为 None 时行为与原来完全一致（常数）。
+        # 动机：高熵让动作噪声大，策略为了"盖过"噪声会学出高增益/饱和的动作，
+        # 即使部署只用均值动作 (act_inference 取 action_mean) 也会抖；
+        # 实测跨 21 个长 run 相关 corr(末轮 std, |action_rate|)=+0.957。
+        # 因此先保持高熵学新行为，再退火压低最终 std。窗口按 iteration 计，
+        # 与续训的 current_learning_iteration 对齐（见 set_iteration）。
+        self.entropy_coef_base = float(entropy_coef)
+        self.entropy_coef_end = None if entropy_coef_end is None else float(entropy_coef_end)
+        self.entropy_anneal_start = max(int(entropy_anneal_start), 0)
+        self.entropy_anneal_iters = max(int(entropy_anneal_iters), 0)
+        self.iteration = 0
         self.gamma = gamma
         self.lam = lam
         self.max_grad_norm = max_grad_norm
         self.encoder_grad_norm = encoder_grad_norm
         self.use_clipped_value_loss = use_clipped_value_loss
+
+    def set_iteration(self, iteration: int) -> None:
+        """同步当前训练迭代号（runner 每轮调用，续训时用 checkpoint 里的 iter）。
+
+        退火只依赖这个计数，不依赖进程内被调用了几次 update，所以续训能接着退。
+        """
+        self.iteration = int(iteration)
+
+    def current_entropy_coef(self) -> float:
+        """按 iteration 线性插值熵系数；未配置 entropy_coef_end 时恒为初始值。"""
+        if self.entropy_coef_end is None:
+            return self.entropy_coef_base
+        if self.entropy_anneal_iters <= 0:
+            return self.entropy_coef_end
+        progress = (self.iteration - self.entropy_anneal_start) / self.entropy_anneal_iters
+        progress = min(max(progress, 0.0), 1.0)
+        return self.entropy_coef_base + (self.entropy_coef_end - self.entropy_coef_base) * progress
 
     def init_storage(
         self,
@@ -244,7 +275,7 @@ class PPO:
             loss = (
                 surrogate_loss
                 + self.value_loss_coef * value_loss
-                - self.entropy_coef * entropy_batch.mean()
+                - self.current_entropy_coef() * entropy_batch.mean()
             )
 
             # Gradient step

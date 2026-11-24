@@ -7,9 +7,9 @@ cd /home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_in
 BALANCE_DIR=/home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_infantry
 cd "$BALANCE_DIR" || exit 1
 
-TASK=BalanceInfantryJumpvf
-RUN_NAME=2026-11-01_23-57-05_mujoco
-CKPT=model_5500
+TASK=BalanceInfantryJoystickFlat
+RUN_NAME=2026-11-23_12-22-26_mujoco
+CKPT=model_5000
 RUN_DIR=/home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/$TASK/$RUN_NAME
 
 # 1) 同步参数 → 2) 量化/校准/导出 → 3) 测试 (同一条链，参数不会串 run)
@@ -25,7 +25,7 @@ uv run python quantize/test_quantized.py \
 uv run python quantize/sync_trained_params.py \
   --run "$RUN_DIR" --checkpoint "$CKPT.pt" --check
 
-BalanceInfantryJumpvf
+BalanceInfantryJumpvf BalanceInfantryJoystickFlat
 # ═══════════════════════════════════════════════════════════════
 # float32 → ONNX 直接导出
 # ═══════════════════════════════════════════════════════════════
@@ -35,7 +35,7 @@ uv run python quantize/export_onnx.py --input /home/xxx/ubuntu_software/unilab/U
 # ═══════════════════════════════════════════════════════════════
 # 测试 float32 原始模型
 # ═══════════════════════════════════════════════════════════════
-uv run python quantize/test_quantized.py --model /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJumpvf/2026-11-01_23-57-05_mujoco/model_5500.pt --no_quantize
+uv run python quantize/test_quantized.py --model /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJumpvf/2026-11-21_00-29-43_mujoco/model_4200.pt --no_quantize
 uv run python quantize/test_quantized.py --model /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickVMC/2026-10-21_13-47-39_mujoco/model_3500.pt --no_quantize
 
 # ═══════════════════════════════════════════════════════════════

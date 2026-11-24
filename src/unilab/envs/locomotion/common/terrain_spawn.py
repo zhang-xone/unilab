@@ -70,6 +70,14 @@ class TerrainCurriculumCfg:
     """Initial terrain level. 恢复训练时设为上次 mean_level，避免从 0 重新爬。"""
     randomize_init_level: bool = False
     """If True, each env gets a random level in [0, init_level]."""
+    randomize_init_level_after: int = 0
+    """>0 时**只在第 N 个迭代随机一次**，之前所有 env 都停在 0 级。
+
+    动机：开局策略还站不稳，课程会一路降级到 0，这段降级没有信息量；
+    等它能站稳了再一次性铺开 ``[0, init_level]`` 的难度分布。
+    0 = 行为不变（初始化时就随机）。需要 ``randomize_init_level=True``；
+    重采样只改 ``levels``，不搬动正在跑的环境，新等级在下次 reset 生效。
+    """
     promote_frac: float = 0.5
     """Walked distance > promote_frac * cell_size promotes one level."""
     demote_frac: float = 0.25
@@ -149,7 +157,11 @@ class TerrainSpawnManager(BaseSpawnManager):
         if cfg.enabled:
             init_lvl = max(0, min(int(cfg.init_level), num_rows - 1))
             if cfg.randomize_init_level:
-                self.levels = self._rng.integers(0, init_lvl + 1, size=num_envs).astype(np.int32)
+                if int(cfg.randomize_init_level_after) > 0:
+                    # 延迟随机：先全停在最低级，等 set_iteration 到 N 再一次性铺开
+                    self.levels = np.zeros(num_envs, dtype=np.int32)
+                else:
+                    self.levels = self._rng.integers(0, init_lvl + 1, size=num_envs).astype(np.int32)
             else:
                 self.levels = np.full(num_envs, init_lvl, dtype=np.int32)
         else:
@@ -157,6 +169,8 @@ class TerrainSpawnManager(BaseSpawnManager):
 
         self._episode_start_xyz = np.zeros((num_envs, 3), dtype=np.float64)
         self._has_started = np.zeros(num_envs, dtype=bool)
+        # 延迟随机 levels 的状态（见 _maybe_apply_delayed_randomize）
+        self._delayed_randomize_done = int(cfg.randomize_init_level_after) <= 0
 
     @property
     def enabled(self) -> bool:
@@ -277,14 +291,19 @@ class TerrainSpawnManager(BaseSpawnManager):
         if self._cfg.enabled:
             if self._cfg.curriculum_mode == "hybrid":
                 promote_threshold = self._cfg.promote_frac * self._cell_size
-                promote_mask = walked > promote_threshold
 
                 if episode_tracking_reward_sum is not None and episode_steps is not None:
                     eps_steps = episode_steps[done_indices][active_mask].astype(np.float64)
                     eps_steps = np.maximum(eps_steps, 1.0)
                     tracking_reward_mean = episode_tracking_reward_sum[done_indices][active_mask] / eps_steps
-                    demote_mask = (tracking_reward_mean < self._cfg.tracking_reward_demote_threshold) & (~promote_mask)
+                    # 降级只看跟踪，不再要求"没走够距离"。距离是弱信号（跑得慢也能磨蹭很远），
+                    # 让它参与降级判据会把降级彻底关死：走够 promote_threshold 的 env 永远不能降级，
+                    # 地形等级就变成只涨不跌的棘轮。
+                    demote_mask = tracking_reward_mean < self._cfg.tracking_reward_demote_threshold
+                    # 互斥改在升级侧让步：本次已判降级就不再升级；升级仍需走够距离。
+                    promote_mask = (walked > promote_threshold) & (~demote_mask)
                 else:
+                    promote_mask = walked > promote_threshold
                     demote_mask = np.zeros(active.size, dtype=bool)
             elif self._cfg.curriculum_mode == "tracking" and episode_tracking_reward_sum is not None and episode_steps is not None:
                 eps_steps = episode_steps[done_indices][active_mask].astype(np.float64)
@@ -328,6 +347,7 @@ class TerrainSpawnManager(BaseSpawnManager):
         }
 
     def set_iteration(self, iteration: int) -> None:
+        self._maybe_apply_delayed_randomize(iteration)
         if not self._cfg.type_curriculum_enabled:
             return
         interval = max(1, self._cfg.type_curriculum_switch_interval)
@@ -337,3 +357,19 @@ class TerrainSpawnManager(BaseSpawnManager):
             self.type_cols = self._rng.integers(0, self._num_cols, size=len(self.type_cols)).astype(np.int32)
         else:
             self.type_cols[:] = type_idx
+
+    def _maybe_apply_delayed_randomize(self, iteration: int) -> None:
+        """``randomize_init_level_after > 0`` 时，第 N 个迭代一次性铺开难度分布。
+
+        之前 levels 全为 0（等策略学会站稳），之后不再重采样。
+        """
+        if self._delayed_randomize_done:
+            return
+        if not self._cfg.enabled or not self._cfg.randomize_init_level:
+            self._delayed_randomize_done = True
+            return
+        if int(iteration) < int(self._cfg.randomize_init_level_after):
+            return
+        init_lvl = max(0, min(int(self._cfg.init_level), self._num_rows - 1))
+        self.levels = self._rng.integers(0, init_lvl + 1, size=self.levels.shape[0]).astype(np.int32)
+        self._delayed_randomize_done = True

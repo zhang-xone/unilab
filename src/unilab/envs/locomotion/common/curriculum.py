@@ -29,9 +29,16 @@ class CurriculumManager:
         vel_limit = self._cfg.commands.vel_limit
         self._cmd_vel_curriculum_max = float(vel_limit[1][0])
         self._cmd_yaw_curriculum_max = float(vel_limit[1][2])
+        self._cmd_curriculum_mode = str(
+            getattr(self._cfg.commands, "cmd_curriculum_mode", "expand")
+        ).lower()
+        self._cmd_reclaim = self._cmd_curriculum_mode == "reclaim"
+        self._init_yaw_range = float(getattr(self._cfg.commands, "initial_yaw_range", 1.0))
         if getattr(self._cfg.commands, "cmd_curriculum_enabled", True):
+            # 两种模式都从 initial_vel_range / initial_yaw_range 起步；
+            # 区别在演进方向：expand 成功才放宽，reclaim 从起点向上试探、失败向下回收。
             init_range = self._cfg.commands.initial_vel_range
-            init_yaw = float(getattr(self._cfg.commands, "initial_yaw_range", 1.0))
+            init_yaw = self._init_yaw_range
             vel_bounds = np.array([[float(init_range[0]), float(init_range[1])]], dtype=dtype)
             yaw_bounds = np.array([-init_yaw, init_yaw], dtype=dtype)
         else:
@@ -45,7 +52,14 @@ class CurriculumManager:
         self._cmd_consecutive_bad = np.zeros(num_envs, dtype=np.int32)
         self._cmd_promote_count = 0
         self._cmd_demote_count = 0
-        self._init_yaw_range = float(getattr(self._cfg.commands, "initial_yaw_range", 1.0))
+        self._cmd_vel_init_low = float(vel_bounds[0, 0])
+        self._cmd_vel_init_high = float(vel_bounds[0, 1])
+        self._cmd_promote_step = float(
+            getattr(self._cfg.commands, "cmd_curriculum_promote_step", 0.05)
+        )
+        self._cmd_demote_step = float(
+            getattr(self._cfg.commands, "cmd_curriculum_demote_step", 0.25)
+        )
 
         # ── yaw 与 vx 同步到顶 ──
         # vx 每次晋级 ×1.2（与 _cmd_apply_promotion 的 high*0.2 一致），从课程初始上界
@@ -61,10 +75,14 @@ class CurriculumManager:
         else:
             _promote_needed = 1
         self._cmd_promote_needed = _promote_needed
-        self._cmd_yaw_step = max(
-            0.0,
-            (float(self._cmd_yaw_curriculum_max) - self._init_yaw_range) / _promote_needed,
-        )
+        if self._cmd_reclaim:
+            # 回收模式的 yaw 按 vx 进度插值（见 _cmd_sync_yaw），不用固定步长。
+            self._cmd_yaw_step = 0.0
+        else:
+            self._cmd_yaw_step = max(
+                0.0,
+                (float(self._cmd_yaw_curriculum_max) - self._init_yaw_range) / _promote_needed,
+            )
 
         self._curriculum_good_accum = 0.0
         self._curriculum_step_accum = 0.0
@@ -353,7 +371,11 @@ class CurriculumManager:
 
     def _cmd_apply_promotion(self, env_ids: np.ndarray) -> None:
         high = self._cmd_vel_range_env[env_ids, 1]
-        step = np.maximum(0.03, high * 0.2)
+        if self._cmd_reclaim:
+            # 复旦式：成功一次放宽固定幅度（0.05），到 vel_limit 封顶
+            step = np.full(high.shape, self._cmd_promote_step, dtype=high.dtype)
+        else:
+            step = np.maximum(0.03, high * 0.2)
         self._cmd_vel_range_env[env_ids, 0] = np.clip(
             self._cmd_vel_range_env[env_ids, 0] - step,
             -self._cmd_vel_curriculum_max,
@@ -364,22 +386,56 @@ class CurriculumManager:
             1.0,
             self._cmd_vel_curriculum_max,
         )
-        yaw_step = self._cmd_yaw_step  # (yaw_max - yaw_init) / vx 到顶所需晋级次数
-        self._cmd_yaw_range_env[env_ids, 0] = np.clip(
-            self._cmd_yaw_range_env[env_ids, 0] - yaw_step,
-            -self._cmd_yaw_curriculum_max,
-            -self._init_yaw_range,
-        )
-        self._cmd_yaw_range_env[env_ids, 1] = np.clip(
-            self._cmd_yaw_range_env[env_ids, 1] + yaw_step,
-            self._init_yaw_range,
-            self._cmd_yaw_curriculum_max,
-        )
+        self._cmd_sync_yaw(env_ids, widen=True)
         self._cmd_promote_count += len(env_ids)
+
+    def _cmd_sync_yaw(self, env_ids: np.ndarray, *, widen: bool) -> None:
+        """把 yaw 范围同步到 vx 的进度。
+
+        ``expand``：每次晋级/降级走固定 ``_cmd_yaw_step``（原行为，不动）。
+        ``reclaim``：yaw 按 vx 从 ``initial_vel_range`` 到 ``vel_limit`` 的进度线性映射到
+        ``[initial_yaw_range, vel_limit 的 yaw 上限]``。vx 被收窄到起点以下时 yaw 停在
+        ``initial_yaw_range``，所以"失败回收"不会连带把 yaw 压没。
+        """
+        if not self._cmd_reclaim:
+            # (yaw_max - yaw_init) / vx 到顶所需晋级次数；降级时同幅度收回。
+            step = self._cmd_yaw_step if widen else -self._cmd_yaw_step
+            self._cmd_yaw_range_env[env_ids, 0] = np.clip(
+                self._cmd_yaw_range_env[env_ids, 0] - step,
+                -self._cmd_yaw_curriculum_max,
+                -self._init_yaw_range,
+            )
+            self._cmd_yaw_range_env[env_ids, 1] = np.clip(
+                self._cmd_yaw_range_env[env_ids, 1] + step,
+                self._init_yaw_range,
+                self._cmd_yaw_curriculum_max,
+            )
+            return
+
+        span = self._cmd_vel_curriculum_max - self._cmd_vel_init_high
+        if span <= 1e-9:
+            # 起步就等于上限（initial_vel_range == vel_limit）时没有插值区间：
+            # yaw 停在 initial，不能顶到 vel_limit，否则一开训就是最大自转。
+            progress = np.zeros(len(env_ids), dtype=self._np_dtype)
+        else:
+            progress = np.clip(
+                (self._cmd_vel_range_env[env_ids, 1] - self._cmd_vel_init_high) / span,
+                0.0,
+                1.0,
+            )
+        yaw_high = self._init_yaw_range + progress * (
+            self._cmd_yaw_curriculum_max - self._init_yaw_range
+        )
+        self._cmd_yaw_range_env[env_ids, 0] = -yaw_high
+        self._cmd_yaw_range_env[env_ids, 1] = yaw_high
 
     def _cmd_apply_demotion(self, env_ids: np.ndarray) -> None:
         high = self._cmd_vel_range_env[env_ids, 1]
-        step = np.maximum(0.03, high * 0.2)
+        if self._cmd_reclaim:
+            # 复旦式：失败一次收窄固定幅度（0.25），最窄收到 ±1.0 不再退
+            step = np.full(high.shape, self._cmd_demote_step, dtype=high.dtype)
+        else:
+            step = np.maximum(0.03, high * 0.2)
         self._cmd_vel_range_env[env_ids, 0] = np.clip(
             self._cmd_vel_range_env[env_ids, 0] + step,
             -self._cmd_vel_curriculum_max,
@@ -390,17 +446,7 @@ class CurriculumManager:
             1.0,
             self._cmd_vel_curriculum_max,
         )
-        yaw_step = self._cmd_yaw_step  # (yaw_max - yaw_init) / vx 到顶所需晋级次数
-        self._cmd_yaw_range_env[env_ids, 0] = np.clip(
-            self._cmd_yaw_range_env[env_ids, 0] + yaw_step,
-            -self._cmd_yaw_curriculum_max,
-            -self._init_yaw_range,
-        )
-        self._cmd_yaw_range_env[env_ids, 1] = np.clip(
-            self._cmd_yaw_range_env[env_ids, 1] - yaw_step,
-            self._init_yaw_range,
-            self._cmd_yaw_curriculum_max,
-        )
+        self._cmd_sync_yaw(env_ids, widen=False)
         self._cmd_demote_count += len(env_ids)
 
     def _try_eval(self, step_counter: int) -> None:

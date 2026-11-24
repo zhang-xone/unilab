@@ -233,11 +233,11 @@ class ActorCriticSequence(nn.Module):
                   f"latent[0]={self.latent[0].cpu().tolist()}  "
                   f"act={actions_mean[0].cpu().tolist()}")
             object.__setattr__(self, '_debug_inf_count', self._debug_inf_count + 1)
-        # 每50步打印完整 obs_hist + action，用于 --compare_obs 对比
+        # 每 2000 步打印完整 obs_hist + action，用于 --compare_obs 对比
         if not hasattr(self, '_debug_hist_count'):
             object.__setattr__(self, '_debug_hist_count', 0)
         self._debug_hist_count += 1
-        if self._debug_hist_count % 50 == 1:
+        if self._debug_hist_count % 2000 == 1:
             hist_165 = ",".join(f"{x:.6f}" for x in observation_history[0].cpu().tolist())
             act_6 = ",".join(f"{actions_mean[0, i].item():.6f}" for i in range(actions_mean.shape[1]))
             print(f"[HIST_165 #{self._debug_hist_count}] --compare_obs='{hist_165};{act_6}'")

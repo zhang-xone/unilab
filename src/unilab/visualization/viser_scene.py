@@ -132,6 +132,7 @@ class MujocoViserScene:
         name_prefix: str = "/mujoco",
         position_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
         render_plane: bool = True,
+        skip_world_geoms: bool = False,
     ) -> None:
         if not VISER_AVAILABLE:
             raise ImportError("viser is not installed. Install with: uv sync --extra viser")
@@ -140,6 +141,7 @@ class MujocoViserScene:
         self._name_prefix = name_prefix.rstrip("/") or "/mujoco"
         self._position_offset = np.asarray(position_offset, dtype=np.float64)
         self._render_plane = bool(render_plane)
+        self._skip_world_geoms = bool(skip_world_geoms)
         self._handles: dict[int, Any] = {}
         self._build()
 
@@ -149,6 +151,7 @@ class MujocoViserScene:
         *,
         position_offset: tuple[float, float, float] | None = None,
         render_plane: bool | None = None,
+        skip_world_geoms: bool | None = None,
     ) -> None:
         """Rebuild the viser scene for a new MuJoCo model.
 
@@ -156,6 +159,9 @@ class MujocoViserScene:
             model: MuJoCo model whose geoms should populate the scene.
             position_offset: Optional XYZ offset applied to all geoms.
             render_plane: Optional override for whether plane geoms should be built.
+            skip_world_geoms: Optional override for skipping geoms owned by the world
+                body (terrain / floor). Used when several scenes share one terrain and
+                only the robots of the extra slots should be drawn.
 
         Returns:
             None.
@@ -166,6 +172,8 @@ class MujocoViserScene:
             self._position_offset = np.asarray(position_offset, dtype=np.float64)
         if render_plane is not None:
             self._render_plane = bool(render_plane)
+        if skip_world_geoms is not None:
+            self._skip_world_geoms = bool(skip_world_geoms)
         self._build()
 
     def close(self) -> None:
@@ -186,6 +194,10 @@ class MujocoViserScene:
         server.scene.set_up_direction("+z")
 
         for i in range(model.ngeom):
+            # 共用同一张地形时，额外 slot 只画机器人：地形/地板属于 world body（bodyid=0），
+            # 每槽都画就会得到 N 份互相重叠的地形。
+            if self._skip_world_geoms and int(model.geom_bodyid[i]) == 0:
+                continue
             geom_type = model.geom_type[i]
             size = model.geom_size[i]
             rgba = model.geom_rgba[i]

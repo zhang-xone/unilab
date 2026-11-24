@@ -1,0 +1,69 @@
+<mujoco model="Balance Infantry @ RMUC2027 (coacd decomposition)">
+  <size memory="512M"/>
+  <include file="balance_infantry.xml"/>
+
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="2" rgba="0.65 0.68 0.72 1"/>
+    </default>
+    <default class="collision">
+      <geom contype="1" conaffinity="1" group="3" rgba="0.55 0.60 0.68 1"
+            friction="0.8 0.01 0.001" solref="0.01 1" solimp="0.95 0.99 0.001"/>
+    </default>
+  </default>
+
+  <statistic center="0 1.6 0.5" extent="12"/>
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.35 0.35 0.35" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="120" elevation="-20" offwidth="1400" offheight="900"/>
+  </visual>
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+  </asset>
+
+  <include file="assets/rmuc2027_decomp_assets.xml"/>
+
+  <worldbody>
+    <light name="key_light" pos="0 0 12" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" pos="0 0 -0.30" size="0 0 0.05"
+          contype="1" conaffinity="1" friction="1.0 0.005 0.0001" rgba="0.18 0.18 0.22 1"/>
+    <include file="assets/rmuc2027_decomp_geoms.xml"/>
+    <body name="rmuc2027_dock_positive_xy" pos="1.03237595 1.03237595 1.6" quat="0.9238795325112867 0 0 0.3826834323650898">
+      <geom name="rmuc2027_dock_positive_xy_visual" type="mesh" mesh="rmuc2027_dock_mesh" contype="0" conaffinity="0" group="2" rgba="0.3 0.36 0.42 1" />
+      <geom name="rmuc2027_dock_positive_xy_collision_bottom" type="box" pos="0 0 0.08" size="0.15 0.15 0.08" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_west" type="box" pos="-0.1475 0 0.18" size="0.0025 0.15 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_east" type="box" pos="0.1475 0 0.18" size="0.0025 0.15 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_south" type="box" pos="0 -0.1475 0.18" size="0.145 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_north" type="box" pos="0 0.1475 0.18" size="0.145 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_divider_x" type="box" pos="0 0 0.18" size="0.0025 0.145 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_divider_y_w" type="box" pos="-0.07375 0 0.18" size="0.07125 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_positive_xy_collision_divider_y_e" type="box" pos="0.07375 0 0.18" size="0.07125 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <site name="rmuc2027_dock_positive_xy_dock_frame" size=".002" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_positive_xy_slot_1" pos="-0.07375 -0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_positive_xy_slot_2" pos="-0.07375 0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_positive_xy_slot_3" pos="0.07375 -0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_positive_xy_slot_4" pos="0.07375 0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+    </body>
+    <body name="rmuc2027_dock_negative_xy" pos="-1.03237595 -1.03237595 1.6" quat="0.9238795325112867 0 0 0.3826834323650898">
+      <geom name="rmuc2027_dock_negative_xy_visual" type="mesh" mesh="rmuc2027_dock_mesh" contype="0" conaffinity="0" group="2" rgba="0.3 0.36 0.42 1" />
+      <geom name="rmuc2027_dock_negative_xy_collision_bottom" type="box" pos="0 0 0.08" size="0.15 0.15 0.08" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_west" type="box" pos="-0.1475 0 0.18" size="0.0025 0.15 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_east" type="box" pos="0.1475 0 0.18" size="0.0025 0.15 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_south" type="box" pos="0 -0.1475 0.18" size="0.145 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_north" type="box" pos="0 0.1475 0.18" size="0.145 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_divider_x" type="box" pos="0 0 0.18" size="0.0025 0.145 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_divider_y_w" type="box" pos="-0.07375 0 0.18" size="0.07125 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <geom name="rmuc2027_dock_negative_xy_collision_divider_y_e" type="box" pos="0.07375 0 0.18" size="0.07125 0.0025 0.02" contype="1" conaffinity="1" group="3" rgba="0 .8 .4 0" friction=".8 .01 .001" solref=".01 1" solimp=".95 .99 .001" />
+      <site name="rmuc2027_dock_negative_xy_dock_frame" size=".002" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_negative_xy_slot_1" pos="-0.07375 -0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_negative_xy_slot_2" pos="-0.07375 0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_negative_xy_slot_3" pos="0.07375 -0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+      <site name="rmuc2027_dock_negative_xy_slot_4" pos="0.07375 0.07375 0.16" type="box" size=".055 .055 .0005" rgba="0 0 0 0" />
+    </body>
+  </worldbody>
+
+  <keyframe>
+    <key name="home" qpos="-7 0 0.45 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"/>
+  </keyframe>
+</mujoco>

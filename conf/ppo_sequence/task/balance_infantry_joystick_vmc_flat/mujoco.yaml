@@ -1,7 +1,3 @@
-# @package _global_
-# Balance Infantry Joystick — VMC 动作空间 (L0/θ) 变体。
-# 腿部动作 = [ΔL0_left, Δθ_left, ΔL0_right, Δθ_right]，虚拟空间 PD 得到
-# F / Tp，与重力前馈叠加后经五连杆雅可比映射为关节力矩；轮子仍为速度 PD。
 training:
   task_name: BalanceInfantryJoystickVMC
   sim_backend: mujoco
@@ -54,20 +50,20 @@ env:
     #model_file: src/unilab/assets/robots/balance_infantry/balance_infantry.xml
     #model_file: src/unilab/assets/robots/balance_infantry/scene_flat.xml
     #model_file: src/unilab/assets/robots/balance_infantry/scene_step.xml
-    # terrain:
-    #   generator:
-    #     curriculum: true
-    #     size: [8.0, 8.0]
-    #     num_rows: 5
-    #     num_cols: 4
-    #     border_width: 1.0
-    #     add_lights: true
-    #     horizontal_scale: 0.1
-    #     selected_terrain_types: ["flat", "hf_pyramid_slope_inv", "pyramid_stairs_inv", "pyramid_stairs"]
-    #   hfield_name: terrain_hfield
-    #   geom_name: floor
-    terrain: ~
-    fragment_files: []
+    terrain:
+      generator:
+        curriculum: true
+        size: [8.0, 8.0]
+        num_rows: 10
+        num_cols: 4
+        border_width: 1.0
+        add_lights: true
+        horizontal_scale: 0.1
+        selected_terrain_types: ["flat", "hf_pyramid_slope_inv", "pyramid_stairs_inv", "pyramid_stairs"]
+      hfield_name: terrain_hfield
+      geom_name: floor
+    # terrain: ~
+    # fragment_files: []
   terrain_scan:
     enabled: true
     geom_name: floor

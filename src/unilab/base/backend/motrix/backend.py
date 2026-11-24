@@ -321,6 +321,12 @@ class MotrixBackend(SimBackend):
         result: np.ndarray = arr.T.copy()
         return result
 
+    def get_actuator_force_range(self) -> np.ndarray:
+        raise NotImplementedError(
+            "Motrix backend does not expose actuator force ranges; "
+            "the torque-limit penalty needs MuJoCo actuator_forcerange."
+        )
+
     def get_keyframe_qpos(self, name: str) -> np.ndarray:
         if hasattr(self._model, "keyframes") and self._model.num_keyframes > 0:
             qpos = np.array(self._model.keyframes[0].dof_pos, dtype=self._np_dtype)

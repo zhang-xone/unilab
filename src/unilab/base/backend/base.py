@@ -99,6 +99,17 @@ class SimBackend(abc.ABC):
         """
 
     @abc.abstractmethod
+    def get_actuator_force_range(self) -> np.ndarray:
+        """Return actuator force (torque) clamps.
+
+        Unlike ``get_actuator_ctrl_range`` this is the actuator's force envelope,
+        which is what a torque-limit penalty must normalise against.
+
+        Returns:
+            Array with shape ``(num_actuators, 2)`` and columns ``[low, high]``.
+        """
+
+    @abc.abstractmethod
     def get_keyframe_qpos(self, name: str) -> np.ndarray:
         """Return the full qpos for a named keyframe, including the floating base.
 

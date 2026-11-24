@@ -248,7 +248,15 @@ class HfPyramidSlopedTerrainCfg(SubTerrainCfg):
 @dataclass(kw_only=True)
 class HfRandomUniformTerrainCfg(SubTerrainCfg):
     noise_range: tuple[float, float]
-    """Min and max height noise, in meters."""
+    """Min and max height noise, in meters, at ``difficulty == 1``."""
+    noise_range_min: tuple[float, float] | None = None
+    """Min and max height noise at ``difficulty == 0``.
+
+    When set, the range is linearly interpolated by difficulty, matching the Fudan
+    wheel-legged layout (``noise_range_min=(-0.05, 0.05)`` →
+    ``noise_range=(-0.10, 0.10)``, i.e. a symmetric noise amplitude growing with
+    difficulty).  ``None`` keeps the range constant and difficulty is ignored.
+    """
     noise_step: float = 0.005
     """Height quantization step, in meters. Sampled heights are multiples of this
     value within noise_range."""
@@ -266,7 +274,16 @@ class HfRandomUniformTerrainCfg(SubTerrainCfg):
     horizontal_scale if non-zero."""
 
     def function(self, difficulty: float, rng: np.random.Generator) -> TerrainOutput:
-        del difficulty  # Unused.
+        # ``noise_range`` is the range at difficulty == 1, ``noise_range_min`` at
+        # difficulty == 0.  Without ``noise_range_min`` the range is constant.
+        if self.noise_range_min is None:
+            range_lo, range_hi = self.noise_range
+        else:
+            d = min(max(float(difficulty), 0.0), 1.0)
+            lo0, hi0 = self.noise_range_min
+            lo1, hi1 = self.noise_range
+            range_lo = lo0 + d * (lo1 - lo0)
+            range_hi = hi0 + d * (hi1 - hi0)
 
         if self.border_width > 0 and self.border_width < self.horizontal_scale:
             raise ValueError(
@@ -301,8 +318,8 @@ class HfRandomUniformTerrainCfg(SubTerrainCfg):
             width_downsampled = int(inner_size[0] / downsampled_scale)
             length_downsampled = int(inner_size[1] / downsampled_scale)
 
-            height_min = int(self.noise_range[0] / self.vertical_scale)
-            height_max = int(self.noise_range[1] / self.vertical_scale)
+            height_min = int(round(range_lo / self.vertical_scale))
+            height_max = int(round(range_hi / self.vertical_scale))
             height_step = int(self.noise_step / self.vertical_scale)
 
             height_range = np.arange(height_min, height_max + height_step, height_step)
@@ -326,8 +343,8 @@ class HfRandomUniformTerrainCfg(SubTerrainCfg):
         else:
             width_downsampled = int(self.size[0] / downsampled_scale)
             length_downsampled = int(self.size[1] / downsampled_scale)
-            height_min = int(self.noise_range[0] / self.vertical_scale)
-            height_max = int(self.noise_range[1] / self.vertical_scale)
+            height_min = int(round(range_lo / self.vertical_scale))
+            height_max = int(round(range_hi / self.vertical_scale))
             height_step = int(self.noise_step / self.vertical_scale)
 
             height_range = np.arange(height_min, height_max + height_step, height_step)
@@ -345,7 +362,7 @@ class HfRandomUniformTerrainCfg(SubTerrainCfg):
             )
             noise = np.rint(z_upsampled).astype(np.int16)
 
-        spawn_height = (self.noise_range[0] + self.noise_range[1]) / 2
+        spawn_height = (range_lo + range_hi) / 2
         origin = np.array([self.size[0] / 2, self.size[1] / 2, spawn_height])
 
         return _make_terrain_output(

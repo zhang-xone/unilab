@@ -39,7 +39,7 @@
 
       <body name="left_front_link" pos="0 0.187 0.141">
         <inertial pos="0.023585 -0.016637 -0.009230" mass="0.227" diaginertia="0.00016518 0.00045635 0.00041886" />
-        <joint name="left_front_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="0.50" range="-2.27 2.40"/>
+        <joint name="left_front_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.27 2.40"/>
         <geom type="mesh" rgba="0.86667 0.9098 1 1" mesh="left_front_link" contype="0" conaffinity="0"/>
         <geom type="capsule" name="left_front_leg_geom" fromto="0.011175 0.000000 -0.004373 0.081948 0.000000 -0.032071" size="0.025" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2"/>
 
@@ -70,7 +70,7 @@
 
       <body name="left_rear_link" pos="0 0.187 0.141">
         <inertial pos="-0.082611 -0.022549 -0.041442" mass="0.416" diaginertia="0.00067965 0.00286728 0.00222134" />
-        <joint name="left_rear_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="0.50" range="-2.62 1.57"/>
+        <joint name="left_rear_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.62 1.57"/>
         <site name="left_rear_site1" pos="-0.088834 0 -0.045918" size="0.005" rgba="1 1 0 1"/>
         <geom type="mesh" rgba="0.86667 0.9098 1 1" mesh="left_rear_link" contype="0" conaffinity="0"/>
         <geom type="capsule" name="left_rear_leg_geom1" fromto="0 0 0 -0.088834 0 -0.045918" size="0.025" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2"/>
@@ -87,7 +87,11 @@
 
           <body name="left_wheel_link" pos="0.204012 0 -0.151312">
             <inertial pos="0 0.01855 0" mass="0.235752" diaginertia="0.000370164 0.000719335 0.000370164" />
-            <joint name="left_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0.01" armature="0.003" frictionloss="0.01"/>
+            <!-- 实机辨识 (test/test1/wheel.txt): 静摩擦 0.152 N·m, 动摩擦 0.055 N·m, 粘滞 b≈0.001, 等效惯量 J=0.0041 kg·m²
+                 (MuJoCo 只有一个 frictionloss, 取动摩擦; 静/动差无法表达)
+                 动摩擦左右实测 0.055 / 0.031, 右轮为"中"可信度, 且左右对称不应有 78% 差异,
+                 故两边统一取平均 0.043 N·m。 -->
+            <joint name="left_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0.001" armature="0.0034" frictionloss="0.043"/>
             <geom type="mesh" rgba="0.86667 0.9098 1 1" mesh="left_wheel_link" contype="0" conaffinity="0"/>
             <geom name="left_wheel_geom" class="wheel" type="cylinder" fromto="0 0 0 0 0.03 0" size="0.06" rgba="0 0 1 0.25" contype="7" conaffinity="3" condim="6"/>
             <geom type="box" size="0.045 0.015 0.004" pos="0 0.015 0" rgba="1 1 0 0.9" contype="0" conaffinity="0"/>
@@ -98,7 +102,7 @@
 
       <body name="right_front_link" pos="0 -0.187 0.141">
         <inertial pos="0.023585 0.016637 -0.009230" mass="0.227" diaginertia="0.00016518 0.00045635 0.00041886" />
-        <joint name="right_front_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="0.50" range="-2.27 2.40"/>
+        <joint name="right_front_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.27 2.40"/>
         <geom type="mesh" rgba="0.86667 0.9098 1 1" mesh="right_front_link" contype="0" conaffinity="0"/>
         <geom type="capsule" name="right_front_leg_geom" fromto="0 0 0 0.093123 0 -0.036444" size="0.025" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2"/>
 
@@ -129,7 +133,7 @@
 
       <body name="right_rear_link" pos="0 -0.187 0.141">
         <inertial pos="-0.082611 0.022549 -0.041442" mass="0.416" diaginertia="0.00067965 0.00286728 0.00222134" />
-        <joint name="right_rear_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="0.50" range="-2.62 1.57"/>
+        <joint name="right_rear_joint" pos="0 0 0" axis="0 1 0" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.62 1.57"/>
         <site name="right_rear_site1" pos="-0.088834 0 -0.045918" size="0.005" rgba="1 1 0 1"/>
         <geom type="mesh" rgba="0.86667 0.9098 1 1" mesh="right_rear_link" contype="0" conaffinity="0"/>
         <geom type="capsule" name="right_rear_leg_geom1" fromto="0 0 0 -0.088834 0 -0.045918" size="0.025" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2"/>
@@ -146,7 +150,9 @@
 
           <body name="right_wheel_link" pos="0.204012 0 -0.151312">
             <inertial pos="0 -0.01855 0" mass="0.235752" diaginertia="0.000370164 0.000719335 0.000370164" />
-            <joint name="right_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0.01" armature="0.003" frictionloss="0.01"/>
+            <!-- 实机辨识: 动摩擦左右实测 0.031 N·m（"中"可信度）, 与左轮 0.055 取平均后统一 0.043；
+                 等效惯量 J=0.0040 kg·m² -->
+            <joint name="right_wheel_joint" pos="0 0 0" axis="0 1 0" damping="0.001" armature="0.0033" frictionloss="0.043"/>
             <geom type="mesh" rgba="0.86667 0.9098 1 1" mesh="right_wheel_link" contype="0" conaffinity="0"/>
             <geom name="right_wheel_geom" class="wheel" type="cylinder" fromto="0 0 0 0 -0.03 0" size="0.06" rgba="1 0 0 0.25" contype="7" conaffinity="3" condim="6"/>
             <geom type="box" size="0.045 0.015 0.004" pos="0 -0.015 0" rgba="1 1 0 0.9" contype="0" conaffinity="0"/>
@@ -157,17 +163,22 @@
   </worldbody>
 
   <equality>
-    <connect name="left_loop1" site1="left_front_site1" site2="left_rear_site1" solref="0.0001 1" solimp="0.99 0.99 0.001 0.5 2"/>
-    <connect name="left_loop2" site1="left_front_site2" site2="left_rear_site2" solref="0.0001 1" solimp="0.99 0.99 0.001 0.5 2"/>
-    <connect name="right_loop1" site1="right_front_site1" site2="right_rear_site1" solref="0.0001 1" solimp="0.99 0.99 0.001 0.5 2"/>
-    <connect name="right_loop2" site1="right_front_site2" site2="right_rear_site2" solref="0.0001 1" solimp="0.99 0.99 0.001 0.5 2"/>
+    <connect name="left_loop1" site1="left_front_site1" site2="left_rear_site1" solref="0.001 1" solimp="0.99 0.99 0.001 0.5 2"/>
+    <connect name="left_loop2" site1="left_front_site2" site2="left_rear_site2" solref="0.001 1" solimp="0.99 0.99 0.001 0.5 2"/>
+    <connect name="right_loop1" site1="right_front_site1" site2="right_rear_site1" solref="0.001 1" solimp="0.99 0.99 0.001 0.5 2"/>
+    <connect name="right_loop2" site1="right_front_site2" site2="right_rear_site2" solref="0.001 1" solimp="0.99 0.99 0.001 0.5 2"/>
   </equality>
 
   <actuator>
-    <general name="left_front_joint_actuator" joint="left_front_joint" gainprm="1" ctrlrange="-40 40" forcerange="-40.0 40.0"/>
-    <general name="right_front_joint_actuator" joint="right_front_joint" gainprm="1" ctrlrange="-40 40" forcerange="-40.0 40.0"/>
-    <general name="left_rear_joint_actuator" joint="left_rear_joint" gainprm="1" ctrlrange="-40 40" forcerange="-40.0 40.0"/>
-    <general name="right_rear_joint_actuator" joint="right_rear_joint" gainprm="1" ctrlrange="-40 40" forcerange="-40.0 40.0"/>
+    <!-- 四个腿主关节：电机 PD 输出 ±40，气弹簧是在**电机上**叠加的，所以关节净力矩
+         范围被整体偏置成非对称：前关节 +7.3 Nm → [-32.7, 47.3]，后关节 -7.3 Nm → [-47.3, 32.7]。
+         注意这只影响**饱和边界**，不额外加力矩：实机给 PD 的 target 已经做过气弹簧折算，
+         所以把录波的 target 重放进不加气弹簧的仿真就能对上（腿长误差 7-10 mm，见
+         test/test1/real2sim_report.md §3.4）。两者不矛盾：target 层已折算，力矩层仍是非对称。 -->
+    <general name="left_front_joint_actuator" joint="left_front_joint" gainprm="1" ctrlrange="-32.7 47.3" forcerange="-32.7 47.3"/>
+    <general name="right_front_joint_actuator" joint="right_front_joint" gainprm="1" ctrlrange="-32.7 47.3" forcerange="-32.7 47.3"/>
+    <general name="left_rear_joint_actuator" joint="left_rear_joint" gainprm="1" ctrlrange="-47.3 32.7" forcerange="-47.3 32.7"/>
+    <general name="right_rear_joint_actuator" joint="right_rear_joint" gainprm="1" ctrlrange="-47.3 32.7" forcerange="-47.3 32.7"/>
     <general name="left_wheel_joint_actuator" joint="left_wheel_joint" gainprm="1" ctrlrange="-4 4" forcerange="-4.0 4.0"/>
     <general name="right_wheel_joint_actuator" joint="right_wheel_joint" gainprm="1" ctrlrange="-4 4" forcerange="-4.0 4.0"/>
   </actuator>
@@ -237,5 +248,16 @@
     <exclude body1="right_front_child3_link" body2="right_rear_child1_link"/>
     <exclude body1="left_front_link" body2="left_rear_link"/>
     <exclude body1="right_front_link" body2="right_rear_link"/>
+    <!-- base_box / base_center_box 与孙级腿 capsule 必 AABB 重叠，排除 GJK/EPA -->
+    <exclude body1="base_link" body2="left_front_child1_link"/>
+    <exclude body1="base_link" body2="left_front_child2_link"/>
+    <exclude body1="base_link" body2="left_front_child3_link"/>
+    <exclude body1="base_link" body2="left_rear_child1_link"/>
+    <exclude body1="base_link" body2="left_wheel_link"/>
+    <exclude body1="base_link" body2="right_front_child1_link"/>
+    <exclude body1="base_link" body2="right_front_child2_link"/>
+    <exclude body1="base_link" body2="right_front_child3_link"/>
+    <exclude body1="base_link" body2="right_rear_child1_link"/>
+    <exclude body1="base_link" body2="right_wheel_link"/>
   </contact>
 </mujoco>

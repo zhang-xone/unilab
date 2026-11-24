@@ -125,8 +125,8 @@ interactive:
   keyboard_step_lin: 0.5
   keyboard_step_ang: 0.5
   mouse_yaw: false
-  mouse_yaw_sensitivity: 0.015
-  mouse_yaw_decay: 0.85
+  mouse_yaw_screen_width: 0         # 绝对模式用的屏幕宽度 (px)，0 = 自动探测
+  mouse_yaw_invert: false           # 左右反向
 
 viser:
   port: 8080

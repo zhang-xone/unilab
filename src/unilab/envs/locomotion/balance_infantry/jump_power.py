@@ -34,6 +34,8 @@ from unilab.envs.locomotion.common.height_scan import (
     combined_base_height_from_scan,
     height_scan_obs,
     init_height_scan_sensor,
+    raw_height_scan_obs,
+    terrain_height_below_base,
     terrain_out_of_bounds,
 )
 from unilab.envs.locomotion.common.terrain_spawn import (
@@ -54,6 +56,7 @@ from unilab.terrains import (
     wave_terrain,
     box_plateau,
     box_pyramid_stairs,
+    box_pyramid_stairs_inv,
 )
 
 from unilab.envs.locomotion.balance_infantry.base import (
@@ -72,6 +75,63 @@ from unilab.envs.locomotion.balance_infantry.base import (
     compute_vmc_torques_fivebar,
     compute_balance_motor_ctrl,
 )
+
+
+# =====================================================================
+# 离地判定
+# =====================================================================
+
+# 接触力阈值（牛顿）。轮子/腿用同一个阈值，base 用更小的值：
+# base 只有真正撞地时才有非零读数，1e-3 足以区分"没碰"和"轻擦"。
+WHEEL_CONTACT_THRESHOLD_N = 1.0
+LEG_CONTACT_THRESHOLD_N = 1.0
+BODY_CONTACT_THRESHOLD_N = 1e-3
+
+# 机器人 XML 里所有腿部接触传感器（左右各 7 个连杆：大腿/小腿/连杆 1/2 等）。
+# was_in_flight 要求这些**全部**无接触，避免"腿撑地/蹭地"被当成腾空。
+LEG_CONTACT_SENSOR_FIELDS: tuple[str, ...] = (
+    "left_front_leg_contact_force",
+    "left_front_leg1_contact_force",
+    "left_front_child1_leg_contact_force",
+    "left_rear_leg_contact_force",
+    "left_rear_leg2_contact_force",
+    "left_rear_child1_leg1_contact_force",
+    "left_rear_child1_leg2_contact_force",
+    "right_front_leg_contact_force",
+    "right_front_leg1_contact_force",
+    "right_front_child1_leg_contact_force",
+    "right_rear_leg_contact_force",
+    "right_rear_leg2_contact_force",
+    "right_rear_child1_leg1_contact_force",
+    "right_rear_child1_leg2_contact_force",
+)
+
+
+def compute_airborne_mask(
+    wheel_contact_force: np.ndarray,
+    body_contact_force: np.ndarray,
+    leg_contact_forces: np.ndarray | None = None,
+) -> np.ndarray:
+    """真正离地 = 两轮 + base + 所有腿都没有接触。
+
+    Args:
+        wheel_contact_force: (n, 2) 左右轮接触力（N）。
+        body_contact_force: (n,) base 接触力（N）。
+        leg_contact_forces: (n, k) 各腿连杆接触力（N）；None 时只查轮子和 base。
+
+    Returns:
+        (n,) bool，True 表示全部离地。
+    """
+    wheels_off = np.all(
+        np.asarray(wheel_contact_force, dtype=np.float64) < WHEEL_CONTACT_THRESHOLD_N, axis=1
+    )
+    body_off = np.asarray(body_contact_force, dtype=np.float64) < BODY_CONTACT_THRESHOLD_N
+    if leg_contact_forces is None:
+        return wheels_off & body_off
+    legs_off = np.all(
+        np.asarray(leg_contact_forces, dtype=np.float64) < LEG_CONTACT_THRESHOLD_N, axis=1
+    )
+    return wheels_off & body_off & legs_off
 
 
 # =====================================================================
@@ -142,6 +202,7 @@ class BalanceRewardConfig:
             # ── 腿 / 对称 ───────────────────
             "swing_vertical": 0.0,
             "swing_symmetry": 0.0,
+            "leg_len_symmetry": 0.0,
             "swing_vel": 0.0,
             "nominal_state": 0.0,
             # ── 平滑 / 能耗 ─────────────
@@ -157,6 +218,7 @@ class BalanceRewardConfig:
             "line_z": 0.0,
             "flight": 0.0,
             "leg_tuck": 0.0,
+            "stair_leg_tuck": 0.0,
             "takeoff_extend": 0.0,
             "base_height_flight": 0.0,
             "landing_bonus": 0.0,
@@ -169,6 +231,10 @@ class BalanceRewardConfig:
     vz_threshold: float = 0.15      # 通用垂直速度阈值 (m/s)：判断"是否真的在向上蹬伸"。
     #   base_height_precise 跳跃回合门控 / jump_failure 的 no_vz / takeoff_extend 的蹬伸判定
     #   共用这一个值，避免三处各写 0.15 后调参时漏改。
+    takeoff_extend_target_l0: float = 0.37   # takeoff_extend 的目标腿长 (m)。
+    #   站立稳态 L₀≈0.29；设 0.37 让峰值顶到 L₀ 可达上限（实测约 0.36），
+    #   于是整段蹬伸都在加分，且过伸不被扣分（0.31 时 L₀>0.31 反而降分）。
+    takeoff_extend_decay: float = 4.0        # exp(-Σ|L₀-target|·decay)，单位 1/m
     jump_enter_height_range: tuple[float, float] = (0.20, 0.30)
     # 判定跳跃 ≠ 进入跳跃：cmd_jump=1 只是"待跳"，只有 base_height 落进这个固定区间
     # 才真正进入跳跃（jump_in_progress=True）——与 height_cmd 是多少无关。
@@ -178,6 +244,8 @@ class BalanceRewardConfig:
     tilt_precise_sigma: float = 0.07    # tilt 精确奖励的 σ（4°）
     tracking_sigma: float = 0.25
     tracking_sigma_lin: float = 0.2
+    # tracking_lin_vel_quad 的容差边界（m/s）：|误差| < 此值给正分，超出转惩罚。
+    tracking_quad_range: float = 1.0
     tracking_sigma_ang: float = 0.1
     tracking_sigma_yaw: float = 0.55
     tracking_sigma_dynamic: bool = True   # True: σ 随 cmd² 动态放大; False: 固定 σ²
@@ -210,16 +278,16 @@ class BalanceRewardConfig:
     stand_cmd_linvel_threshold: float = 0.1  # |cmd_vx| < 此值 → 认为应该站立
     stand_cmd_angvel_threshold: float = 0.1  # |cmd_yaw| < 此值 → 认为应该站立
     stand_tilt_threshold: float = 7.5 * np.pi / 180.0  # tilt > 此值 → 姿态已恶化
-    stand_vel_weight: float = 1.0  # 站立惩罚中水平速度项权重
-    stand_angvel_weight: float = 1.0  # 站立惩罚中角速度项权重
-    stand_linvelz_weight: float = 1.0  # 站立惩罚中垂直速度项权重
-    # 原地旋转模式：|cmdvyaw| > 2.0 时自动进入（vx=0，开启 stand 惩罚限制水平移动）
+    # 注：站立惩罚（水平速度 / 角速度 / 轮速 / 抖动）只做归一化，归一化基准硬编码在
+    # BalanceInfantryJumpPowerEnv._STAND_*_MED 与 _JITTER_*_REF，没有可调权重，也不是配置项。
+    # ── 站立抖动惩罚（罚速度的"变化率"，专抓来回振荡）──
+    # 振荡的均值≈0、瞬时 |v| 很小，上面的 vel_sq 罚不动，但每步 Δv 很大。
+    # 归一化尺度都是硬编码的（_STAND_*_MED / _JITTER_*_REF），没有可调权重，也不是配置项。
     # ── 三区域 spawn 概率（坡/粗糙/平地，三者之和不应超过 1.0）──
     slope_spawn_prob: float = 0.4   # 斜坡圈 spawn 概率
     rough_spawn_prob: float = 0.15  # 远处粗糙地形 spawn 概率（hfield 边缘）
     # 平地概率 = 1 - slope_spawn_prob - rough_spawn_prob
     # ── 跳跃命令 ──────────────────────────────
-    jump_prob: float = 0.05         # 进入跳跃模式的概率（cmd_jump=1）
     jump_stand_height: float = 0.2   # 旧字段；仅当 jump_stand_height_range 未设置时作退化默认
     jump_stand_height_range: tuple[float, float] = (0.20, 0.30)  # 进入跳跃时高度目标重采样区间 [lo, hi]
     jump_crouch_height: float = 0.20   # 跳跃蹲伏/收腿高度（m）
@@ -232,8 +300,18 @@ class BalanceRewardConfig:
     jump_min_episode_time_s: float = 3.0   # 最少 episode 时间后才允许触发跳跃 (s)，华南虎 3.0
     jump_require_tracking: bool = True     # 是否要求速度/高度已跟踪稳定才允许跳跃，华南虎 True
     # ── leg_tuck 的起跳窗口（不是复旦原逻辑，属于本环境扩展）──
-    leg_tuck_reach_height: float = 0.33   # 机体离地高度超过此值
+    leg_tuck_reach_height: float = 0.33   # 机体离地高度超过此值（低于站立高度 0.312 时地面路径恒成立）
     leg_tuck_reach_vz: float = 0.20       # 且竖直速度大于此值 → 零延迟开启收腿奖励
+    leg_tuck_decay: float = 4.0           # 形状 exp(-(两腿误差之和)*decay)，复旦原值
+    # ── 台阶地形专用收腿窗口（stair_leg_tuck）──
+    # 门控 = 台阶地形 & (后扫描点离地 − 前扫描点离地) > stair_leg_tuck_min_step
+    # 即前方地形比后方高出一级台阶。不看跳跃状态，纯几何触发。
+    stair_leg_tuck_min_step: float = 0.10  # 前后扫描点地形高差阈值 (m)
+    stair_leg_tuck_target: float = 0.17    # 目标腿长 (m)，低于/等于此值给满分
+    # 形状：单段线性（腿长 L 从大到小）
+    #   L >= soft_start → 0；L == target → 1；中间线性
+    # 用线性而不是 exp：实测最长腿长 0.361，exp 在伸直处已饱和，只剩常数偏置。
+    stair_leg_tuck_soft_start: float = 0.37  # 腿长高于此值完全不给分 (m)；实测最长腿长 0.361
     jump_height_error_max: float = 0.04    # require_tracking 时高度误差上限 (m)，华南虎 0.04
     jump_lin_vel_error_max: float = 1.0    # require_tracking 时速度误差上限 (m/s)，华南虎 1.0
     jump_landing_penalty_ramp_s: float = 0.5  # 落地后惩罚线性恢复时间 (s)，0=瞬时恢复
@@ -249,7 +327,7 @@ class BalanceRewardConfig:
     jump_assist_mode: str = "velocity"          # "velocity" 触发瞬间灌速度 / "accel" PUSH 每步灌加速度
     jump_height_play: float = 0.10               # play 模式 H 键跳跃高度 (m)
     body_corner_clearance_threshold: float = 0.08  # 角点离地 < 此值（m）开始惩罚
-    wheel_air_margin: float = 0.02                # 轮底高于此值才算离地（m）
+    wheel_air_margin: float = 0.10                # 轮底高于此值才开始给分（m），梯度集中在 10cm 以上
     wheel_air_full_height: float = 0.20           # 轮底达到此高度时奖励满 1.0（m）
 
     # ── 轮子功率模型（单轮，SI：τ[N·m]、ω[rad/s]、P[W]）──
@@ -304,11 +382,11 @@ class BalanceRoughTerrainCfg(TerrainGeneratorCfg):
                 platform_width=2.4,
                 border_width=0.2,
             ),
-            "pyramid_stairs_inv": pyramid_stairs_inv(
+            "pyramid_stairs_inv": box_pyramid_stairs_inv(
                 proportion=0.1,
                 step_height_range=(0.005, 0.21),
                 step_width=0.6,
-                platform_width=3.0,
+                platform_width=2.4,
                 border_width=0.2,
             ),
             "hf_pyramid_slope": hf_pyramid_slope(
@@ -399,8 +477,10 @@ class BalanceInfantryJumpPowerCfg(BalanceInfantryBaseCfg):
     # Reset 时机器人放置位置的比例：periphery_ratio 为放置在外围的比例，
     # 1 - periphery_ratio 为放置在中心的比例。默认 0.5 表示各一半。
     spawn_periphery_ratio: float = 0.5
-    # 调试开关：开启后每 200 步打印详细状态，并存储中间变量
+    # 调试开关：开启后按 debug_every_n_steps 周期性打印详细状态，并存储中间变量
     debug_enabled: bool = False
+    # 调试打印间隔（控制步）。num_steps_per_env=24 时，2400 步 = 100 iter。
+    debug_every_n_steps: int = 2400
 
 
 # =====================================================================
@@ -585,37 +665,165 @@ def build_balance_backend_reset_randomization(
 # =====================================================================
 
 
-def get_terrain_cmdvx_limits(terrain_types: list[str]) -> tuple[np.ndarray, np.ndarray]:
-    """根据地形类型返回 cmdvx 的上下限。
+STAIR_TERRAIN_TYPES: tuple[str, ...] = ("pyramid_stairs", "pyramid_stairs_inv")
+"""台阶类地形：这些地形上要把 |vx| 抬离 0，速度太小冲不上去。"""
 
-    地形 → cmdvx 范围:
+
+def get_terrain_cmdvx_limits(
+    terrain_types: list[str],
+    *,
+    stair_min_abs_vx_frac: float = 0.5,
+    stair_vx_low: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """根据地形类型返回 cmdvx 的上下限，以及"抬离 0"的最小幅度比例。
+
+    返回 ``(vx_low, vx_high, min_abs_frac)``：
+
+    * ``vx_low/vx_high`` 是按地形收紧的**硬边界**。台阶地形上只加**下界**
+      ``stair_vx_low``（默认 0.5）：台阶要冲上去，倒着走和在原地磨蹭都学不到东西；
+      **上界不碰，跟随该 env 的速度课程**。其余地形下界也是 ±inf（不限制）。
+      最终边界是 ``[max(课程下界, vx_low), 课程上界]``。
+    * ``min_abs_frac`` 是**偏置**而非边界：台阶地形上，采样后的 ``|vx|`` 不得小于
+      ``min_abs_frac × max(|vx_low|, |vx_high|)``，其余地形为 0（不偏置）。有了
+      上面的硬下界之后这项在台阶上基本是冗余的，保留是为了兼容旧行为/可关闭硬界。
+
+    原先按地形收紧的规则（需要恢复时打开对应分支即可）:
       - 金字塔 (pyramid_stairs / pyramid_stairs_inv): [-1.5, 1.5]
       - 平地 (flat): [-3.0, 3.0]
       - 粗糙/坡/波浪 (random_rough / hf_pyramid_slope / hf_pyramid_slope_inv / wave_terrain): [-2.0, 2.0]
       - 高台 (plateau): [-2.0, 2.0]
-      - 其他: 默认 [-3.0, 3.0]
     """
     n = len(terrain_types)
     dtype = get_global_dtype()
-    vx_low = np.full(n, -3.0, dtype=dtype)
-    vx_high = np.full(n, 3.0, dtype=dtype)
-
+    # ±inf 表示"不限制"：上层用 np.maximum(课程下界, t_low) / np.minimum(课程上界, t_high) 合并，
+    # 与 inf 取 max/min 都是恒等操作，所以这里不会盖掉课程自己的上限。
+    vx_low = np.full(n, -np.inf, dtype=dtype)
+    vx_high = np.full(n, np.inf, dtype=dtype)
+    min_abs_frac = np.zeros(n, dtype=dtype)
     for i, t in enumerate(terrain_types):
-        if t in ("pyramid_stairs", "pyramid_stairs_inv"):
-            vx_low[i] = -1.5
-            vx_high[i] = 1.5
-        elif t in ("flat"):
-            vx_low[i] = -3.0
-            vx_high[i] = 3.0
-        elif t in ("random_rough", "hf_pyramid_slope", "hf_pyramid_slope_inv", "wave_terrain"):
-            vx_low[i] = -2.0
-            vx_high[i] = 2.0
-        elif t == "plateau":
-            vx_low[i] = -2.0
-            vx_high[i] = 2.0
-        # 其他地形保持默认 [-3.0, 3.0]
+        if t in STAIR_TERRAIN_TYPES:
+            min_abs_frac[i] = float(stair_min_abs_vx_frac)
+            # 台阶：只加向前下界（单向），上界仍然跟随课程（不写死）
+            vx_low[i] = float(stair_vx_low)
 
-    return vx_low, vx_high
+    # ── 按地形限速：暂时关闭，保留原始取值备查 ──
+    # for i, t in enumerate(terrain_types):
+    #     if t in ("pyramid_stairs", "pyramid_stairs_inv"):
+    #         vx_low[i] = -1.5
+    #         vx_high[i] = 1.5
+    #     elif t in ("random_rough", "hf_pyramid_slope", "hf_pyramid_slope_inv", "wave_terrain"):
+    #         vx_low[i] = -2.0
+    #         vx_high[i] = 2.0
+    #     elif t == "plateau":
+    #         vx_low[i] = -2.0
+    #         vx_high[i] = 2.0
+    #     # flat 与其他地形: [-3.0, 3.0]
+    return vx_low, vx_high, min_abs_frac
+
+
+def enforce_stair_vx_floor(
+    commands: np.ndarray, stair_mask: np.ndarray, floor: float
+) -> np.ndarray:
+    """把台阶 env 的 vx 抬到 ``floor`` 以上（原地修改并返回）。
+
+    放在**命令最终写回前**做兜底：采样里的 clip 会被后续分支覆盖（spin 分块把
+    vx 强制成 0、standing 清零等），实测台阶 env 会出现 vx=0。上界不动，跟随课程。
+    """
+    floor = float(floor)
+    mask = np.asarray(stair_mask, dtype=bool)
+    if floor <= 0.0 or commands.size == 0 or mask.shape[0] != commands.shape[0]:
+        return commands
+    if np.any(mask):
+        commands[mask, 0] = np.maximum(commands[mask, 0], floor)
+    return commands
+
+
+def stair_terrain_mask(terrain_types: list[str]) -> np.ndarray:
+    """返回台阶地形（``pyramid_stairs`` / ``pyramid_stairs_inv``）的布尔掩码。"""
+    return np.array([t in STAIR_TERRAIN_TYPES for t in terrain_types], dtype=bool)
+
+
+def apply_stair_command_limits(
+    terrain_types: list[str],
+    vx_low: np.ndarray,
+    vx_high: np.ndarray,
+    yaw_low: np.ndarray,
+    yaw_high: np.ndarray,
+    commands_cfg: Any,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """把台阶地形 env 的命令边界改成「只向前冲 + 全向转」。
+
+    台阶地形：
+
+    * ``vx ∈ [max(课程下界, stair_min_vx), 课程上界]``（下界默认 0.5）——
+      倒着走和原地磨蹭都不给，保证每个台阶 episode 都是"带速度往上冲"；
+      **上界不写死，跟随该 env 的速度课程**。
+    * ``yaw ∈ [-stair_yaw_limit, +stair_yaw_limit]``（默认 π），转向目标放满。
+
+    非台阶地形原样返回。台阶上**下界优先**：课程速度上限还没涨到
+    ``stair_min_vx`` 时也按 ``stair_min_vx`` 给，保证每个台阶 episode 都是真冲。
+
+    返回 ``(vx_low, vx_high, min_abs_frac, yaw_low, yaw_high)``。
+    """
+    dtype = get_global_dtype()
+    frac = float(getattr(commands_cfg, "stair_min_abs_vx_frac", 0.5))
+    stair_low = float(getattr(commands_cfg, "stair_min_vx", 0.5))
+    yaw_lim = float(getattr(commands_cfg, "stair_yaw_limit", float(np.pi)))
+
+    t_vx_low, t_vx_high, min_abs_frac = get_terrain_cmdvx_limits(
+        terrain_types,
+        stair_min_abs_vx_frac=frac,
+        stair_vx_low=stair_low,
+    )
+    stair = stair_terrain_mask(terrain_types)
+    merged_low = np.maximum(np.asarray(vx_low, dtype=dtype), t_vx_low)
+    merged_high = np.minimum(np.asarray(vx_high, dtype=dtype), t_vx_high)
+    # 台阶：下界优先。课程速度上限还没涨到 stair_min_vx 时也照样给 0.5，
+    # 否则早期台阶 episode 全是 0.2 m/s 的"慢爬"，等于没提要求。
+    merged_high = np.where(stair, np.maximum(merged_high, t_vx_low), merged_high)
+    merged_low = np.minimum(merged_low, merged_high)
+
+    merged_yaw_low = np.where(stair, -yaw_lim, np.asarray(yaw_low, dtype=dtype))
+    merged_yaw_high = np.where(stair, yaw_lim, np.asarray(yaw_high, dtype=dtype))
+    return merged_low, merged_high, min_abs_frac, merged_yaw_low, merged_yaw_high
+
+
+def apply_terrain_vx_bias(
+    vx: np.ndarray,
+    vx_low: np.ndarray,
+    vx_high: np.ndarray,
+    min_abs_frac: np.ndarray,
+) -> np.ndarray:
+    """把台阶地形上的 ``cmd_vx`` **重新采样**到正向区间 ``[floor, 课程上界]``。
+
+    幅度基准是该 env 当前命令范围的幅度上限 ``max(|vx_low|, |vx_high|)``，所以
+    每个 env 用自己的课程范围，不会被拉成同一个绝对值。
+
+    ``|vx| < floor`` 的样本（含负采样、0、以及偏小的正采样）直接按
+    ``U(max(floor, vx_low), min(vx_high, cap))`` 重新采样，而不是"保留符号抬幅度
+    再 clip"。旧做法在台阶上会把负采样夹成 0（原地不动），把正采样全堆在 floor
+    上；改成采样后台阶上的速度命令恒为正、且区间内均匀分布。
+    """
+    vx = np.asarray(vx)
+    frac = np.asarray(min_abs_frac, dtype=vx.dtype)
+    if vx.size == 0 or not np.any(frac > 0.0):
+        return vx
+    # 边界/比例可能只给了 1 个值（或与 vx 等长），先广播到 vx 的形状。
+    low = np.broadcast_to(np.asarray(vx_low, dtype=vx.dtype), vx.shape)
+    high = np.broadcast_to(np.asarray(vx_high, dtype=vx.dtype), vx.shape)
+    frac = np.broadcast_to(frac, vx.shape)
+    cap = np.maximum(np.abs(low), np.abs(high))
+    floor = frac * cap
+    # 课程边界是 inf 时无从取上限，保持原值（否则会造出 inf 命令）。
+    finite = np.isfinite(cap)
+    mask = (frac > 0.0) & finite & (vx < floor)
+    out = np.array(vx, copy=True)
+    if np.any(mask):
+        lo = np.maximum(floor, low)
+        hi = np.minimum(high, cap)
+        hi = np.maximum(hi, lo)
+        out[mask] = np.random.uniform(lo[mask], hi[mask])
+    return np.clip(out, vx_low, vx_high)
 
 
 def get_terrain_plateau_mask(terrain_types: list[str]) -> np.ndarray:
@@ -988,45 +1196,71 @@ class BalanceInfantryJumpDomainRandomizationProvider(LocomotionDRProvider):
 
     def _sample_commands(self, env, num_reset, env_ids=None):
         dtype = get_global_dtype()
-        vx_low = float(env._curriculum.cmd_vel_range[0, 0])
-        vx_high = float(env._curriculum.cmd_vel_range[0, 1])
-        yaw_low = float(env._curriculum.cmd_yaw_range[0])
-        yaw_high = float(env._curriculum.cmd_yaw_range[1])
+        # 每个 env 用自己的课程边界（curriculum 是按 env 独立升降的）
+        _ids = np.arange(num_reset) if env_ids is None else np.asarray(env_ids)
+        vel_env = np.asarray(env._curriculum.cmd_vel_range_env, dtype=dtype)[_ids]
+        yaw_env = np.asarray(env._curriculum.cmd_yaw_range_env, dtype=dtype)[_ids]
+        vx_low_arr = vel_env[:, 0].copy()
+        vx_high_arr = vel_env[:, 1].copy()
+        yaw_low_arr = yaw_env[:, 0].copy()
+        yaw_high_arr = yaw_env[:, 1].copy()
 
-        # ── 地形相关 cmdvx 限制 ──
+        # ── 地形相关 cmdvx 限制 / 台阶偏置 ──
         terrain_types = None
         if env_ids is not None and hasattr(env, '_spawn'):
             _get_terrain = getattr(env._spawn, "get_terrain_type_for", None)
             if _get_terrain is not None:
                 terrain_types = _get_terrain(env_ids)
         if terrain_types is not None:
-            t_vx_low, t_vx_high = get_terrain_cmdvx_limits(terrain_types)
-            vx_low_arr = np.full(num_reset, vx_low, dtype=dtype)
-            vx_high_arr = np.full(num_reset, vx_high, dtype=dtype)
-            vx_low_arr = np.maximum(vx_low_arr, t_vx_low)
-            vx_high_arr = np.minimum(vx_high_arr, t_vx_high)
+            (
+                vx_low_arr,
+                vx_high_arr,
+                t_min_abs_frac,
+                yaw_low_arr,
+                yaw_high_arr,
+            ) = apply_stair_command_limits(
+                terrain_types,
+                vx_low_arr,
+                vx_high_arr,
+                yaw_low_arr,
+                yaw_high_arr,
+                env.cfg.commands,
+            )
         else:
-            vx_low_arr = np.full(num_reset, vx_low, dtype=dtype)
-            vx_high_arr = np.full(num_reset, vx_high, dtype=dtype)
+            t_min_abs_frac = np.zeros(num_reset, dtype=dtype)
 
-        commands = np.asarray(
-            np.random.uniform(
-                low=[vx_low, 0.0, yaw_low],
-                high=[vx_high, 0.0, yaw_high],
-                size=(num_reset, 3),
-            ),
-            dtype=dtype,
-        )
-        if terrain_types is not None:
-            commands[:, 0] = np.clip(commands[:, 0], vx_low_arr, vx_high_arr)
+        use_buckets = bool(env._buckets_active())
+        buckets = None
+        if use_buckets:
+            commands, buckets = env._sample_bucketed_commands(
+                num_reset, vx_low_arr, vx_high_arr, yaw_low_arr, yaw_high_arr
+            )
+        else:
+            commands = np.stack(
+                [
+                    np.random.uniform(vx_low_arr, vx_high_arr),
+                    np.zeros(num_reset, dtype=dtype),
+                    np.random.uniform(yaw_low_arr, yaw_high_arr),
+                ],
+                axis=1,
+            ).astype(dtype)
+        commands[:, 0] = np.clip(commands[:, 0], vx_low_arr, vx_high_arr)
 
         zero_small_xy_commands(commands, threshold=0.05)
+        # 台阶地形：把 |vx| 抬离 0（放在 zero_small 之后，否则刚抬起来的命令又被清零）。
+        # spin 分块本来要求 vx=0（就地旋转），不能抬，所以把它们的偏置清零。
+        _bias_frac = t_min_abs_frac
+        if buckets is not None:
+            _bias_frac = np.where(np.asarray(buckets) == 2, 0.0, t_min_abs_frac)
+        commands[:, 0] = apply_terrain_vx_bias(commands[:, 0], vx_low_arr, vx_high_arr, _bias_frac)
 
-        high_yaw = np.abs(commands[:, 2]) > 3.0
-        if np.any(high_yaw):
-            commands[high_yaw, 0] = 0.0
-            if env_ids is not None:
-                env._spin_mask[env_ids[high_yaw]] = True
+        # 旧规则「|yaw|>3 → vx 清零」已移除：vx/yaw 组合完全由分块决定
+        # （normal 交叠采样、dash 限 yaw、spin 强制 vx=0 并由 _spin_mask 标记）。
+        if env_ids is not None:
+            env._spin_mask[env_ids] = False
+            if buckets is not None:
+                env._cmd_bucket_env[env_ids] = buckets
+                env._spin_mask[env_ids[buckets == 2]] = True
 
         standing_prob = float(getattr(env.cfg.commands, "rel_standing_envs", 0.0))
         if standing_prob > 0.0:
@@ -1046,7 +1280,6 @@ class BalanceInfantryJumpDomainRandomizationProvider(LocomotionDRProvider):
                 plateau_mask = get_terrain_plateau_mask(terrain_types)
                 if np.any(plateau_mask):
                     height[plateau_mask] = float(hlim[1])
-
         else:
             default_height = float(env.cfg.reward_config.base_height_target)
             height = np.full((num_reset, 1), default_height, dtype=dtype)
@@ -1056,6 +1289,13 @@ class BalanceInfantryJumpDomainRandomizationProvider(LocomotionDRProvider):
         jump = np.zeros((num_reset, 1), dtype=dtype)
         commands = np.concatenate([commands, jump], axis=1)
 
+        # 台阶兜底：只抬下界，上界跟随课程
+        if terrain_types is not None:
+            enforce_stair_vx_floor(
+                commands,
+                stair_terrain_mask(terrain_types),
+                float(getattr(env.cfg.commands, "stair_min_vx", 0.0)),
+            )
         return commands
 # =====================================================================
 # 主环境类
@@ -1162,6 +1402,8 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
                 f"min_cmd_speed={getattr(_cc, 'cmd_curriculum_min_cmd_speed', '未配置→0')}  "
                 f"initial_vel_range={getattr(_cc, 'initial_vel_range', '?')}  "
                 f"vel_limit_x={_cc.vel_limit[1][0]}  "
+                f"yaw_step={float(self._curriculum._cmd_yaw_step):.3f}"
+                f"/{int(self._curriculum._cmd_promote_needed)}次  "
                 f"enabled={getattr(_cc, 'cmd_curriculum_enabled', '?')}"
             )
 
@@ -1206,22 +1448,29 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         self._episode_height_err_sum = np.zeros(num_envs, dtype=self._np_dtype)
         self._episode_tracking_reward_sum = np.zeros(num_envs, dtype=self._np_dtype)
         self._spin_mask = np.zeros(num_envs, dtype=bool)
-        # 每个 env 的功率上限命令 P_max（W）；默认固定配置值，开启 random 后按 episode 采样
-        self._wheel_power_cmd = np.full(num_envs, float(self._cfg.reward_config.wheel_power_limit), dtype=self._np_dtype)
+        # 每个 episode 的轮子功率上限（W）。关闭随机时恒为 wheel_power_limit。
+        self._wheel_power_cmd = np.full(
+            num_envs, float(self._cfg.reward_config.wheel_power_limit), dtype=self._np_dtype
+        )
+        # 指令分块标签：0=normal 1=dash 2=spin（仅统计用，不影响控制）
+        self._cmd_bucket_env = np.zeros(num_envs, dtype=np.int8)
         self._leg_action_clip = 100.0  # curriculum 驱动，从 action_clip_initial 增长到 1.0
         self._prev_body_vx = np.zeros(num_envs, dtype=self._np_dtype)
         self._prev_world_vz = np.zeros(num_envs, dtype=self._np_dtype)
+        # stand 抖动项的上一步速度（首次调用时按 shape 分配，见 _reward_stand）
+        self._stand_prev_lin: np.ndarray | None = None
+        self._stand_prev_ang: np.ndarray | None = None
         self._target_yaw = np.zeros(num_envs, dtype=self._np_dtype)
         # ── 手动观测归一化（31/34 维） ──
         # 组成: gyro(3) pitch(1) roll(1) cmd(4) last_act(6)
         #       sin/cos_yaw(2) dof_pos_err(4) dof_vel(6) vmc_θ(2) vmc_L0(2)
-        #       + P_max/P_ref(1, cmd 后) [+ local_linvel(3) if obs_vel] + P̂/P_ref(1)
+        #       [+ local_linvel(3) if obs_vel]
         self._obs_mean = np.array([
             0.0, 0.0, 0.0,     # 0-2:  gyro
             0.0,                # 3:    pitch
             0.0,                # 4:    roll
             0.0, 0.0, 0.29, 0.05,  # 5-8:  cmd(vx,vyaw,height,jump)
-            0.95,               # 9:    P_max/P_ref（命令，70~120W → 0.70~1.20）
+            0.95,               # 9:    P_max/P_ref（功率上限命令，70~120W → 0.70~1.20）
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  # 10-15: last_actions
             0.0, 0.0, 0.0, 0.0, # 16-19: dof_pos_err
             0.0, 0.0, 0.0, 0.0, 0.0, 0.0,  # 20-25: dof_vel
@@ -1233,7 +1482,7 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             0.15,               # 3:    pitch
             0.10,               # 4:    roll
             1.5, 2.0, 0.08, 0.22,  # 5-8:  cmd
-            0.15,               # 9:    P_max/P_ref（均匀分布 0.7~1.2，std≈0.145）
+            0.15,               # 9:    P_max/P_ref（均匀 0.7~1.2，std≈0.145）
             0.6, 0.6, 0.6, 0.6, 0.6, 0.6,  # 10-15: last_actions
             0.3, 0.3, 0.3, 0.3, # 16-19: dof_pos_err
             1.5, 1.5, 1.5, 1.5, 22.0, 22.0,  # 20-25: dof_vel (leg 1.5, wheel 22)
@@ -1354,7 +1603,9 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         if bool(getattr(_rc_p, 'wheel_power_cmd_random', False)):
             _lo = float(_rc_p.wheel_power_limit_min)
             _hi = float(_rc_p.wheel_power_limit_max)
-            self._wheel_power_cmd[env_ids] = np.random.uniform(_lo, _hi, size=env_ids.size).astype(self._np_dtype)
+            self._wheel_power_cmd[env_ids] = np.random.uniform(
+                _lo, _hi, size=env_ids.size
+            ).astype(self._np_dtype)
         else:
             self._wheel_power_cmd[env_ids] = float(_rc_p.wheel_power_limit)
         self._jump_in_progress[env_ids] = False
@@ -1665,7 +1916,10 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         curriculum_scale = 1.0 if getattr(self, "_play_mode", False) else self._get_curriculum_scale()
         target_ff = float(getattr(vmc_cfg, "ff_anneal_target", 0.0))
         base_annealed = self._base_vmc_ff * (1.0 - curriculum_scale) + target_ff * curriculum_scale
-        dr_mult = np.where(self._base_vmc_ff > 1e-6, self._vmc_ff / self._base_vmc_ff, 1.0)
+        # where= 版本：np.where 会把两个分支都算一遍，0/0 会产生 nan 并抛
+        # RuntimeWarning（结果虽被丢弃，日志里仍然是一堆告警）。
+        _base_ff = self._base_vmc_ff
+        dr_mult = np.divide(self._vmc_ff, _base_ff, out=np.ones_like(_base_ff), where=_base_ff > 1e-6)
         effective_vmc_ff = base_annealed * dr_mult
         self._effective_vmc_ff = effective_vmc_ff
 
@@ -1894,7 +2148,8 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             if not hasattr(self, '_debug_obs_count'):
                 object.__setattr__(self, '_debug_obs_count', 0)
             self._debug_obs_count += 1
-            if self._debug_obs_count % 50 == 1:  # 每50个控制步=1s打印一次 obs
+            _dbg_every = max(int(getattr(self._cfg, "debug_every_n_steps", 2400)), 1)
+            if self._debug_obs_count % _dbg_every == 0:  # 默认每 2400 控制步（≈100 iter）打印一次
                 object.__setattr__(self, '_debug_last_obs', obs_flat[0].copy())
                 object.__setattr__(self, '_debug_print_flag', True)
 
@@ -2053,6 +2308,93 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         heights[near_idx] = heights_near
         return np.asarray(heights, dtype=dtype)
 
+    def _surface_height_at_scan_points(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """扫描点上的地表世界 z（走 ``_terrain_surface_sampler``，含 box 顶面）。
+
+        与 ``_box_aware_height_scan`` 同一套点（``_height_scan_offsets``，yaw 对齐），
+        但直接问地形采样器，拿到的是未裁剪、未缩放的原始高度，可以直接和
+        ``base_height_above_ground`` 对比。``height_scan_obs`` 只读 hfield，在
+        box 地形（如 ``box_pyramid_stairs_inv``）上会漏掉台阶。
+
+        Returns:
+            ``(surface_z (N, P), base_pos (N, 3))``；采样器或扫描点未就绪时返回 None。
+        """
+        sampler = getattr(self, "_terrain_surface_sampler", None)
+        offsets = getattr(self, "_height_scan_offsets", None)
+        if sampler is None or offsets is None:
+            return None
+        dtype = get_global_dtype()
+        base_pos = np.asarray(self._backend.get_base_pos(), dtype=dtype)
+        base_quat = np.asarray(self._backend.get_base_quat(), dtype=dtype)
+        if base_pos.shape[0] != self._num_envs or base_quat.shape[0] != self._num_envs:
+            return None
+        qw = base_quat[:, 0]
+        qx = base_quat[:, 1]
+        qy = base_quat[:, 2]
+        qz = base_quat[:, 3]
+        cos_yaw = 1.0 - 2.0 * (qy * qy + qz * qz)
+        sin_yaw = 2.0 * (qw * qz + qx * qy)
+        ox = offsets[:, 0]
+        oy = offsets[:, 1]
+        world_x = base_pos[:, 0:1] + cos_yaw[:, None] * ox[None, :] - sin_yaw[:, None] * oy[None, :]
+        world_y = base_pos[:, 1:2] + sin_yaw[:, None] * ox[None, :] + cos_yaw[:, None] * oy[None, :]
+        xy = np.stack([world_x, world_y], axis=-1)
+        return np.asarray(sampler.sample_height(xy), dtype=dtype), base_pos
+
+    def _scan_pair_above_ground(self) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """前后两个扫描点相对基座的高度（含 ``+0.141*up_z``，口径同 ``base_height_above_ground``）。
+
+        取 y 最接近 0 的那一行、x 最接近 ``+0.2``（前）和 ``-0.2``（后）的两列。
+        注意返回值越大表示该点地形**越低**。
+
+        Returns:
+            ``(front_above (N,), back_above (N,))``；采样器未就绪时 ``(None, None)``。
+        """
+        sampled = self._surface_height_at_scan_points()
+        if sampled is None:
+            return None, None
+        surface, base_pos = sampled
+        dtype = get_global_dtype()
+        offsets = self._height_scan_offsets
+        xs = np.asarray(self._cfg.terrain_scan.measured_points_x, dtype=np.float64)
+        ys = np.asarray(self._cfg.terrain_scan.measured_points_y, dtype=np.float64)
+        j = int(np.argmin(np.abs(ys)))
+        i_front = int(np.argmin(np.abs(xs - 0.2)))
+        i_back = int(np.argmin(np.abs(xs + 0.2)))
+        idx_front = i_front * len(ys) + j
+        idx_back = i_back * len(ys) + j
+        up_z = np.asarray(self.get_upvector(), dtype=dtype)[:, 2]
+        hip = 0.141 * up_z
+        front = np.asarray(base_pos[:, 2] - surface[:, idx_front] + hip, dtype=dtype)
+        back = np.asarray(base_pos[:, 2] - surface[:, idx_back] + hip, dtype=dtype)
+        return front, back
+
+    def _stair_terrain_mask(self) -> np.ndarray:
+        """每个 env 是否落在台阶地形上（``STAIR_TERRAIN_TYPES``）。"""
+        spawn = getattr(self, "_spawn", None)
+        cols = getattr(spawn, "type_cols", None)
+        if cols is None:
+            return np.zeros(self._num_envs, dtype=bool)
+        stair_cols = getattr(self, "_stair_type_cols", None)
+        if stair_cols is None:
+            names = getattr(spawn, "_terrain_type_names", ())
+            stair_cols = np.asarray(
+                [i for i, n in enumerate(names) if n in STAIR_TERRAIN_TYPES], dtype=np.int64
+            )
+            self._stair_type_cols = stair_cols
+        if stair_cols.size == 0:
+            return np.zeros(self._num_envs, dtype=bool)
+        return np.asarray(np.isin(np.asarray(cols), stair_cols), dtype=bool)
+
+    def _jump_blocked_terrain_mask(self) -> np.ndarray:
+        """跳跃受限地形掩码（缓存）。
+
+        历史用途：台阶 env 禁止进入跳跃。现已取消地形否决——台阶与平地同权，
+        因此本方法恒返回全 False，只为保留调用点/调试语义；需要台阶掩码请用
+        ``_stair_terrain_mask()``。
+        """
+        return np.zeros(self._num_envs, dtype=bool)
+
     def _vmc_obs_columns(self, info: dict, noisy: bool = True) -> list[np.ndarray]:
         """VMC 观测列: 角度 (θ, θ̇) + 腿长 (L₀, L̇₀)。
 
@@ -2126,15 +2468,12 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             # ——高度奖励 ——————————————————
             "base_height": self._reward_base_height,
             "base_height_precise": self._reward_base_height_precise,
-            "leg_length": self._reward_leg_length,
             "leg_length_rate": self._reward_leg_length_rate,
             # ——腿摆角 / 对称惩罚 ───────────────────────
             "swing_vertical": self._reward_swing_vertical,
             "swing_symmetry": self._reward_swing_symmetry,
+            "leg_len_symmetry": self._reward_leg_len_symmetry,
             "swing_vel": self._reward_swing_vel,
-            "upright_swing_bonus": self._reward_upright_swing_bonus,
-            # ── 轮子速度直接跟随命令 ────────────
-            "wheel_target": self._reward_wheel_target,
             # ── 机体加速度跟踪 ─────
             "body_accel_tracking": self._reward_body_accel_tracking,
             # ── 轮子空转/打滑惩罚 ───────────────────────────
@@ -2147,6 +2486,8 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             "body_corner_clearance": self._reward_body_corner_clearance,
             # ── 站立惩罚 ──────
             "stand": self._reward_stand,
+            # ── 自转漂移（只作用于 spin 分块） ──
+            "spin_drift": self._reward_spin_drift,
             # ── 跳跃奖励（复旦风格） ──
             "air_time": self._reward_air_time,
             "encourage_jump": self._reward_encourage_jump,
@@ -2155,6 +2496,7 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             "air_wheel_penalty": self._reward_air_wheel_penalty,
             "landing_bonus": self._reward_landing_bonus,
             "leg_tuck": self._reward_leg_tuck,
+            "stair_leg_tuck": self._reward_stair_leg_tuck,
             "takeoff_extend": self._reward_takeoff_extend,
             "base_height_flight": self._reward_base_height_flight,
             "jump_vz": self._reward_jump_vz,
@@ -2184,37 +2526,52 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         return np.asarray(num_wheels_off * (~jump_in_progress).astype(get_global_dtype()), dtype=get_global_dtype())
 
     def _reward_wheel_air_height(self, ctx: RewardContext) -> np.ndarray:
-        """轮子离地高度奖励：跳窗口内两轮离地时，轮底越高奖励越大（线性 0 → 1）。
+        """轮子离地高度奖励：跳窗口内且**真正离地**时，轮底越高奖励越大（线性 0 → 1）。
 
-        与 flight 同门控（``jump_in_progress``），区别是 **连续** 而不是二值：
-        flight 只区分"在空中/不在地面"，这一项给出"还能更高"的梯度。
+        门控是 ``jump_in_progress & was_in_flight``，与 flight / base_height_flight
+        一致：只靠轮底高度不能分辨"站着"和"起来了"，地面上必须靠接触判定挡住，
+        否则蹲一下、抖一下都能白拿这一项。
+        区别是 **连续** 而不是二值：flight 只区分"在空中/不在地面"，这一项给出
+        "还能更高"的梯度。
         门控同时挡掉复位空投：``_jump_cooldown`` 复位后 100 步内不允许跳，
         而下落只需 ~17 步，所以开局不会白拿分。
 
         轮底高度取 ``wheel_world_z``（两轮中较低者），因此必须**两轮同时离地**
-        才给分，单轮抬起不算。低于 ``wheel_air_margin`` 时为 0，
-        高于 ``wheel_air_full_height`` 时饱和为 1。
+        才给分，单轮抬起不算。
+
+        形状：``wheel_air_margin``（默认 0.10）以下恒 0，`margin → full_height`
+        （0.10 → 0.20 m）线性升到 1，以上饱和。把梯度集中在 10 cm 以上，
+        避免轮子刚离开地面（1~2 cm）就开始给分。
+
+        地面参考用 ``wheel_ground_z`` 而不是 ``ground_z``：后者是真实地形高度，
+        而 ``wheel_world_z`` 走的是 ``sensors["base_pos"]`` 参考系（比 qpos 根高
+        约 0.155*up_z），两者混用会让 ``wheel_h`` 整体偏大 0.15。
         """
         dtype = get_global_dtype()
         rc = self._cfg.reward_config
         jump_in_progress = np.asarray(
             ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
         )
+        was_in_flight = np.asarray(
+            ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
+        )
+        # 只有真离地才给分：轮底高度对"站着"和"蹲着"同样非零，必须用接触判定挡住。
+        active = jump_in_progress & was_in_flight
         wheel_z = np.asarray(
             ctx.info.get("wheel_world_z", np.zeros(ctx.num_envs)), dtype=dtype
         )
-        # wheel_world_z 是轮底的**世界 z**，减去地面高度才是真正的离地高度。
-        # 不能用 base_z - base_height_above_ground 反推：那个量含 hip_z(0.141)
-        # 的偏移，平地时会算出 -0.141 的"地面"。
+        # wheel_world_z 与 wheel_ground_z 必须同参考系（都是 base_pos 侧），
+        # 相减才是真实离地高度。ground_z（真实地形）留给其他项用。
         ground_z = np.asarray(
-            ctx.info.get("ground_z", np.zeros(ctx.num_envs)), dtype=dtype
+            ctx.info.get("wheel_ground_z", ctx.info.get("ground_z", np.zeros(ctx.num_envs))),
+            dtype=dtype,
         )
         wheel_h = wheel_z - ground_z
-        margin = float(getattr(rc, "wheel_air_margin", 0.02))
+        margin = float(getattr(rc, "wheel_air_margin", 0.10))
         full_h = float(getattr(rc, "wheel_air_full_height", 0.20))
         span = max(full_h - margin, 1e-6)
         ratio = np.clip((wheel_h - margin) / span, 0.0, 1.0)
-        return np.asarray(ratio * jump_in_progress.astype(dtype), dtype=dtype)
+        return np.asarray(ratio * active.astype(dtype), dtype=dtype)
 
     def _reward_collision(self, ctx: RewardContext) -> np.ndarray:
         """主动碰撞惩罚：统计多少个 penalised 刚体接触地面（轮子除外）。
@@ -2254,16 +2611,22 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         return reward
 
     def _reward_base_height(self, ctx: RewardContext) -> np.ndarray:
+        """机身高度跟踪，奖励式：raw = 1 - (err/σ)²，配正权重。
+
+        形状与旧的惩罚式 ``(err/σ)²`` 完全相同（同一个抛物线，只是整体上移 1），
+        所以梯度不变；差别只在于误差 0 处给满额、超出 σ 后继续变负（不裁剪）。
+        跳跃窗口内给满分 1.0，否则起跳会让这项从满分掉到 0，等于按步抽税。
+        """
         rc = self._cfg.reward_config
         sigma = float(getattr(rc, "base_height_sigma", 0.10))
         actual_height = np.asarray(ctx.info["base_height_above_ground"], dtype=get_global_dtype())
         target_height = np.asarray(ctx.info["commands"][:, 3], dtype=get_global_dtype())
 
         err = actual_height - target_height
-        raw = np.square(err / sigma)
+        raw = 1.0 - np.square(err / sigma)
 
         jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        raw = np.where(jump_in_progress, 0.0, raw)
+        raw = np.where(jump_in_progress, 1.0, raw)
         return np.asarray(raw, dtype=get_global_dtype())
 
     def _reward_base_height_precise(self, ctx: RewardContext) -> np.ndarray:
@@ -2297,48 +2660,21 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         return np.asarray(phi, dtype=get_global_dtype())
 
     def _reward_body_corner_clearance(self, ctx: RewardContext) -> np.ndarray:
+        """机身最低角点离地不足 ``body_corner_clearance_threshold`` 时的惩罚（平方，0~1）。
+
+        跳跃反门控：``jump_in_progress`` 为真时不罚。起跳必须先下蹲把机舱压到
+        ``jump_enter_height_range`` 才会进入跳跃窗口，直立时角点约 0.143 m、阈值 0.06 m，
+        机身下沉 8 cm 以上就落进惩罚区——若不反门控，蓄力阶段每个控制步都在被罚，
+        等于禁止「用机体顶地拿悬空」这条早期唯一可行的起跳路径。
+        """
         min_z = np.asarray(ctx.info["body_corner_min_z"], dtype=get_global_dtype())
         threshold = float(getattr(self._cfg.reward_config, "body_corner_clearance_threshold", 0.08))
         below = np.maximum(0.0, 1.0 - min_z / threshold)
-        return np.square(below)
-
-    def _reward_leg_length(self, ctx: RewardContext) -> np.ndarray:
-        """Roll 补偿腿长奖励：用目标高度 + roll 角分配左右腿目标长度。
-
-        公式：
-          target_left  = h_tgt + R_l * tan(roll)
-          target_right = h_tgt - R_l * tan(roll)
-
-        其中 R_l = 0.21 取轮子实际 y 偏移（非髋间距），
-        roll = arcsin(-gravity_body[:, 1])（右侧低为负，R_l*tan(roll) 为负）。
-
-        物理含义：右低时右腿蹬长、左腿收短，使机体在斜面上保持水平。
-        """
-        rc = self._cfg.reward_config
-        h_tgt = np.asarray(ctx.info["commands"][:, 3], dtype=get_global_dtype())
-        leg_l = np.asarray(ctx.info["leg_l"], dtype=get_global_dtype())
-        leg_r = np.asarray(ctx.info["leg_r"], dtype=get_global_dtype())
-        gravity_body = np.asarray(ctx.info["gravity_body"], dtype=get_global_dtype())
-
-        jump_active = np.asarray(ctx.info.get("jump_active", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        mask_jumping = jump_active.astype(get_global_dtype())
-        err_scale = 1.0 - mask_jumping * 0.6
-
-        roll = np.arcsin(np.clip(-gravity_body[:, 1], -1.0, 1.0))
-        R_l = 0.21
-
-        leg_tgt = h_tgt - 0.023  # commands[:,3] 是 height_cmd, 减 0.023 得到真实腿长目标
-        target_left = leg_tgt + R_l * np.tan(roll)
-        target_right = leg_tgt - R_l * np.tan(roll)
-
-        err_l = leg_l - target_left
-        err_r = leg_r - target_right
-
-        sigma = float(getattr(rc, "leg_length_sigma", 0.02))
-        sigma_sq = sigma * sigma
-
-        raw = np.exp(-(np.square(err_l * err_scale) + np.square(err_r * err_scale)) / (2.0 * sigma_sq))
-        return np.asarray(raw, dtype=get_global_dtype())
+        rew = np.square(below)
+        jump_in_progress = np.asarray(
+            ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
+        )
+        return np.asarray(np.where(jump_in_progress, 0.0, rew), dtype=get_global_dtype())
 
     def _reward_leg_length_rate(self, ctx: RewardContext) -> np.ndarray:
         """腿长变化率惩罚：惩罚左右腿长速度的平方和，促进平滑的腿长控制。
@@ -2357,37 +2693,6 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         scale = in_flight.astype(get_global_dtype())
         return raw * scale
-
-    def _soft_posture_gate(
-        self,
-        tilt: np.ndarray,
-        theta_err: np.ndarray,
-        base_z: np.ndarray,
-        target_z: np.ndarray,
-        *,
-        low: float = 0.6,
-        high: float = 1.2,
-        tilt_center: float = 6.0,
-        tilt_width: float = 4.0,
-        swing_center: float = 18.0,
-        swing_width: float = 6.0,
-        height_low_width: float | np.ndarray = 0.03,
-    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-        """连续软姿态门控：三个 sigmoid 的乘积，从 low 平滑过渡到 high。
-
-        tilt / swing_err 越小、base_z >= target_z → gate → high（姿态好）。
-        每个 sigmoid 在 center 处输出 0.5，width 控制过渡快慢。
-        高度维度：只在 base_z < target_z 时启用门控（sigmoid 衰减），
-        base_z >= target_z 时 g_height = 1.0（无惩罚）。
-        """
-        dtype = get_global_dtype()
-        g_tilt = 1.0 / (1.0 + np.exp((np.rad2deg(tilt) - tilt_center) / tilt_width))
-        g_swing = 1.0 / (1.0 + np.exp((np.rad2deg(theta_err) - swing_center) / swing_width))
-        height_err = target_z - base_z
-        g_height = np.where(height_err > 0, 1.0 / (1.0 + np.exp(height_err / height_low_width)), 1.0)
-        combined = g_tilt * g_swing * g_height
-        gate = np.asarray(low + (high - low) * combined, dtype=dtype)
-        return gate, g_tilt, g_swing, g_height
 
     def _reward_tracking_lin_vel(self, ctx: RewardContext) -> np.ndarray:
         """世界坐标系下的速度追踪：将机体坐标系指令旋转到世界坐标系，再与世界坐标系速度比较。
@@ -2423,8 +2728,10 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
     def _reward_tracking_lin_vel_precise(self, ctx: RewardContext) -> np.ndarray:
         """精度加强版线速度追踪：σ = 原 σ / 10，对微小误差更敏感。
 
-        对齐复旦 `tracking_lin_vel_enhance`：(exp(-err²/(σ/10)) - 1) * 2，恒 ≤ 0，
-        误差小 → 接近 0，误差大 → 趋向 -2。
+        符号约定：本仓库的惩罚项一律「raw ≥ 0 + 负权重」，所以这里返回
+        （1 - exp(-err²/(σ/10))）* 2，恒 ≥ 0，误差小 → 0，误差大 → 2。
+        数值上等价于复旦 `tracking_lin_vel_enhance = (exp(-err²/(σ/10)) - 1) * 2`
+        配 **正** 权重 1.0：两边都是 1.0 份 → 最大 -2.0。
         """
         commands = ctx.info["commands"]
         vx = ctx.info["body_vx"]
@@ -2434,14 +2741,21 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         lin_vel_error = np.square(commands[:, 0] - vx_horiz)
         sigma_base = (ctx.tracking_sigma_lin if ctx.tracking_sigma_lin is not None else ctx.tracking_sigma) / 10.0
         sigma = np.maximum(0.25 * 0.25, sigma_base * np.square(commands[:, 0])) if ctx.tracking_sigma_dynamic else sigma_base
-        raw = (np.exp(-lin_vel_error / sigma) - 1.0) * 2.0
+        raw = (1.0 - np.exp(-lin_vel_error / sigma)) * 2.0
         return np.asarray(raw, dtype=get_global_dtype())
 
     def _reward_tracking_lin_vel_quad(self, ctx: RewardContext) -> np.ndarray:
-        """二次惩罚项：对大误差施加无上限的二次惩罚，弥补 exp 奖励在大误差时梯度消失的缺陷。
+        """容差奖励（1−形状）：范围内给正分，范围外转惩罚，配 **正** scale。
 
-        返回 raw = -(error_x² + error_y²)，由 scale 控制惩罚强度。
-        推荐 scale 为负值（如 -0.5），误差 1m/s 时惩罚 ~0.5，误差 2m/s 时惩罚 ~2.0。
+        raw = 1 − (e / range)²，range 取 ``tracking_quad_range``（默认 0.5 m/s）：
+
+        - ``e = 0``     → +1.0（满额）
+        - ``e = range`` →  0（容差边界，不奖不罚）
+        - ``e > range`` → 负，且按 e² 继续下降（1.5 range 处 −1.25）
+
+        与旧的 ``-e²`` 配负 scale 相比：范围内是**主动奖励**而不是"少罚一点"，范围外
+        的斜率也更大（旧版 e=1.0 时 −1.0，新版 −3.0），既能拉速度又不像纯二次项那样
+        在好跟踪区无谓扣分。
         """
         commands = ctx.info["commands"]
         vx = ctx.info["body_vx"]
@@ -2449,15 +2763,22 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         cos_pitch = np.cos(np.arcsin(np.clip(gravity_body[:, 0], -1.0, 1.0)))
         vx_horiz = vx * cos_pitch
         lin_vel_error = np.square(commands[:, 0] - vx_horiz)
-        return np.asarray(lin_vel_error, dtype=get_global_dtype())
+        rng = float(getattr(self._cfg.reward_config, "tracking_quad_range", 0.5))
+        return np.asarray(1.0 - lin_vel_error / max(rng * rng, 1e-9), dtype=get_global_dtype())
 
     def _reward_tracking_ang_vel_precise(self, ctx: RewardContext) -> np.ndarray:
-        """精度加强版角速度追踪：σ = 原 σ / 10，对微小误差更敏感。"""
+        """精度加强版角速度追踪，惩罚式：raw = 1 - exp(-err²/(σ/10))，配负权重。
+
+        与 `_reward_tracking_lin_vel_precise` 同一套符号约定（raw ≥ 0 + 负权重）：
+        误差 0 → 0，误差大 → 1（由负权重施加惩罚）。
+        注意这不是 `exp()` 那版的数值等价改写，而是把"跟得准给奖励"改成"跟不准才扣分"，
+        两者相差一个常数项。
+        """
         commands = ctx.info["commands"]
         ang_vel_error = np.square(commands[:, 2] - ctx.gyro[:, 2])
         sigma_base = (ctx.tracking_sigma_ang if ctx.tracking_sigma_ang is not None else ctx.tracking_sigma) / 10.0
         sigma = np.maximum(0.25 * 0.25, sigma_base * np.square(commands[:, 2])) if ctx.tracking_sigma_dynamic else sigma_base
-        raw = np.exp(-ang_vel_error / sigma)
+        raw = 1.0 - np.exp(-ang_vel_error / sigma)
         return np.asarray(raw, dtype=get_global_dtype())
 
     def _reward_tracking_ang_vel_quad(self, ctx: RewardContext) -> np.ndarray:
@@ -2487,41 +2808,6 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
 
         return np.asarray(raw, dtype=get_global_dtype())
 
-
-    @staticmethod
-    def _wheel_reward(omega: np.ndarray, target: np.ndarray) -> np.ndarray:
-        wheel_r = 0.06
-        wheel_speed = omega * wheel_r
-        t_speed = np.where(np.abs(target) > 0.06, target, 0.0)
-        has_cmd = np.abs(t_speed) > 1e-6
-        sigma = np.where(has_cmd, np.maximum(np.abs(t_speed) * 0.5, 0.05), 0.25)
-        return np.exp(-np.square(wheel_speed - t_speed) / (2.0 * np.square(sigma)))
-
-    def _reward_wheel_target(self, ctx: RewardContext) -> np.ndarray:
-        """前进+转向一起考虑：左右轮分别设置目标角速度（差速驱动）。
-
-        给摆腿发动留出时间；几轮后目标自然回到原始值。
-        """
-        cmd_vx = ctx.info["commands"][:, 0]
-        cmd_ang = ctx.info["commands"][:, 2]
-        rw_vel = ctx.info["rw_vel"]
-        lw_vel = ctx.info["lw_vel"]
-
-        # 机体触地时轮子目标归零，防止栽倒时轮子继续加速
-        base_contact_force = ctx.info.get("base_body_contact_force", np.zeros((ctx.num_envs, 1)))
-        vertex_touch = base_contact_force.flatten() > 1.0
-        safe_mask = ~vertex_touch
-        cmd_vx = cmd_vx * safe_mask
-        cmd_ang = cmd_ang * safe_mask
-
-        # 差速驱动：左轮 = effective - 0.5*cmd_ang*L；右轮 = effective + 0.5*cmd_ang*L
-        L = 0.380  # 轮距
-        target_left = cmd_vx - 0.5 * cmd_ang * L
-        target_right = cmd_vx + 0.5 * cmd_ang * L
-
-        combined = (self._wheel_reward(lw_vel, target_left) + self._wheel_reward(rw_vel, target_right)) * 0.5
-        gating = ctx.info["tracking_gate"]
-        return np.asarray(combined * gating, dtype=get_global_dtype())
 
     def _reward_wheel_power_limit(self, ctx: RewardContext) -> np.ndarray:
         """轮子功率上限：分两段——低于阈值不罚，高于阈值二次罚（返回 ≥ 0，配负 scale）。
@@ -2555,31 +2841,89 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         ang_diff = np.square(rw_theta - lw_theta)
         return np.asarray(1.0 - np.exp(-ang_diff / 0.1), dtype=get_global_dtype())
 
-    def _reward_upright_swing_bonus(self, ctx: RewardContext) -> np.ndarray:
-        """离散奖励：tilt < 8° 且 swing 误差 < 8° → +1，否则 0。"""
-        tilt = np.asarray(ctx.info["tilt"], dtype=get_global_dtype())
-        err_rw = np.abs(np.asarray(ctx.info["swing_err_rw"], dtype=get_global_dtype()))
-        err_lw = np.abs(np.asarray(ctx.info["swing_err_lw"], dtype=get_global_dtype()))
-        swing_err = np.maximum(err_rw, err_lw)
+    def _reward_leg_len_symmetry(self, ctx: RewardContext) -> np.ndarray:
+        """左右腿长不对称惩罚：10×(L0_l - L0_r)²，跳跃窗口内且已离地才计。
 
-        tilt_th = np.deg2rad(7.5)
-        swing_th = np.deg2rad(20)
+        形状和系数照搬复旦 ``_reward_nominal_state`` 的 b 项
+        （``10 * torch.square(L0[:,0] - L0[:,1])``，配合 ``nominal_state = -1.0``），
+        所以这里 10 写在函数里、yaml 只给 -1.0，与复旦配置一一对应。
+        与 ``swing_symmetry``（只压 θ）互补：θ 对称不代表腿一样长。
 
-        return np.asarray((tilt < tilt_th) & (swing_err < swing_th), dtype=get_global_dtype())
+        门控 ``jump_in_progress & was_in_flight``（复旦是全程计，这里只在离地阶段）：
+        - 地面上不做：roll 平衡本来就要压一侧腿，压住会和平衡控制打架；
+        - 起跳前不做：蹬地阶段两腿长度差本来就存在（一侧先发力）。
+
+        参考量级：两腿差 0.14 m → raw 0.196，按 scale -1.0 是 -0.196/步，
+        相比空中 +45/步 的收益约 0.4%；复旦是全程计，累计强度比这里大一个量级。
+        """
+        dtype = get_global_dtype()
+        leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
+        leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
+        jump_in_progress = np.asarray(
+            ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
+        )
+        was_in_flight = np.asarray(
+            ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
+        )
+        active = (jump_in_progress & was_in_flight).astype(dtype)
+        # 10 与复旦原版一致，写在函数里；yaml 只给 scale -1.0。
+        return np.asarray(10.0 * np.square(leg_l - leg_r) * active, dtype=dtype)
+
+    # ── 站立惩罚：只有归一化，没有相对权重 ──
+    # 每一项除以自己「站立静止时的实测中位」，所以站立时各项贡献都 ≈1.0，
+    # 总 raw ≈ 项数（3~4）。要整体调大小只动 yaml 里的 stand: 倍数。
+    # 标定：model_9100 训练策略、零速度命令、4 次 rollout 汇总 33408 样本的中位数。
+    #   注意单项中位 rollout 间波动大（ang/vel 在 1.13~2.50），所以是 ±40% 的粗标定。
+    _STAND_VEL_MED = 0.00354    # (m/s)²，水平速度平方
+    _STAND_ANG_MED = 0.00547    # (rad/s)²，roll/pitch 角速度平方
+    _STAND_WHEEL_MED = 3.22     # (rad/s)²，两轮角速度平方和（单轮 |ω| 中位 1.27 rad/s）
+    # 自转分块（cmd_yaw≠0）的 gate_yaw≈0，stand 本来就不生效，所以这里不用再 mask。
+
+    # 抖动项的归一化尺度：Δv 和 Δω 各自除以下面的 ref，让两者量级可比。
+    # 标定：同上（同一个 ckpt + 站立静止），调 ref 让 抖动项 ≈ 其它项之和。
+    # 实测抖动/其它项之和：ref 28/170 → 0.10~0.14；10.5/64 → 0.69；10.0/61 → 0.81/1.07/0.93。
+    # 反例：随机策略（Gaussian(0,0.3)）会把比值抬到 ~7 倍，不能用随机策略标定。
+    _JITTER_LIN_REF = 10.0  # m/s²
+    _JITTER_ANG_REF = 61.0  # rad/s²
+
+    def _reward_spin_drift(self, ctx: RewardContext) -> np.ndarray:
+        """原地自转时罚「世界坐标系下的水平漂移」：自转允许，整体跑开才罚。
+
+        为什么用世界系：``ctx.linvel`` 来自 ``backend.get_base_lin_vel()``（MuJoCo 是
+        free joint 的 ``qvel[0:3]``，global frame）。自转会把 body 系的 x/y 轴一起转走，
+        同一段世界位移在 body 系的投影会随朝向变化，不适合当"漂移"的度量。
+
+        为什么只在 spin 分块生效：其他 env 的位移由 ``tracking_lin_vel`` 管，
+        这里再罚一遍会双重惩罚。ωz 不参与，所以不惩罚旋转本身。
+
+        Returns:
+            raw = vx_world² + vy_world²  [m²/s²]，非 spin env 恒为 0。
+        """
+        spin_mask = np.asarray(
+            ctx.info.get("spin_mask", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
+        )
+        vel_sq = np.square(ctx.linvel[:, 0]) + np.square(ctx.linvel[:, 1])
+        return np.where(spin_mask, vel_sq, np.zeros_like(vel_sq))
 
     def _reward_stand(self, ctx: RewardContext) -> np.ndarray:
-        """站立惩罚：无速度命令时惩罚机体速度变化。
+        """站立惩罚：无速度命令时惩罚机体运动。
 
         当 |cmd_vx| 和 |cmd_yaw| 都小于阈值时，认为应该站立不动，
-        此时惩罚：
-          1. 机体水平速度（vx² + vy²）
-          2. 机体角速度（roll² + pitch²）
-          3. 机体垂直速度（vz²）
+        此时惩罚（各项只做归一化，没有相对权重；站立时每项 ≈1.0）：
+          1. 机体水平速度（vx² + vy²，世界系）       / _STAND_VEL_MED
+          2. 机体角速度（roll² + pitch²，不含 yaw）   / _STAND_ANG_MED
+          3. 轮子空转（ω_rw² + ω_lw²）               / _STAND_WHEEL_MED
+          4. 抖动（Δv、Δω 的变化率）                 / _JITTER_*_REF
+        所以站立时 raw ≈ 3~4，整体幅度只由 yaml 的 stand: 倍数控制。
+        垂直速度 vz² 曾有一项，实测只占 0.2% 已删除。
 
         用 sigmoid 软切换平滑过渡，避免硬切换导致梯度不连续：
           gate = σ((threshold - |cmd|) / width)
         |cmd| << threshold → gate ≈ 1（站立，全额惩罚）
         |cmd| >> threshold → gate ≈ 0（运动，不惩罚）
+
+        原地自转不在这里处理：cmd_yaw≠0 会让 gate_yaw≈0，自转时的漂移由
+        独立奖励 ``spin_drift`` 负责。
         """
         rc = self._cfg.reward_config
         commands = ctx.info["commands"]
@@ -2594,10 +2938,6 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         gate_yaw = 1.0 / (1.0 + np.exp(np.clip((np.abs(cmd_yaw) - yaw_threshold) / width, -50, 50)))
         gate = gate_vx * gate_yaw
 
-        # 原地旋转模式：强制开启 stand 门控，惩罚水平移动
-        spin_mask = np.asarray(ctx.info.get("spin_mask", np.zeros_like(cmd_vx, dtype=bool)), dtype=bool)
-        gate = np.where(spin_mask, 1.0, gate)
-
         base_contact_force = ctx.info.get("base_body_contact_force", np.zeros((ctx.num_envs, 1)))
         touch_mask = base_contact_force.flatten() > 1.0
         gate = np.where(touch_mask, 1.0, gate)
@@ -2607,23 +2947,50 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         landed = self._episode_steps >= landing_delay
         gate = np.where(landed, gate, 0.0)
 
-        # 原地自转时用世界坐标系速度，确保位置不漂移
-        world_vx = ctx.info.get("world_vx", ctx.linvel[:, 0])
-        world_vy = ctx.info.get("world_vy", ctx.linvel[:, 1])
-        vx_penalty = np.where(spin_mask, world_vx, ctx.linvel[:, 0])
-        vy_penalty = np.where(spin_mask, world_vy, ctx.linvel[:, 1])
-        vel_sq = np.square(vx_penalty) + np.square(vy_penalty)
+        # 水平速度：ctx.linvel 是世界系速度（backend.get_base_lin_vel()）。
+        # 原地自转的漂移由独立奖励 spin_drift 管，这里不做 spin 特判。
+        vx_now = ctx.linvel[:, 0]
+        vy_now = ctx.linvel[:, 1]
+        vel_sq = np.square(vx_now) + np.square(vy_now)
         ang_vel_xy = np.square(ctx.gyro[:, 0]) + np.square(ctx.gyro[:, 1])
-        lin_vel_z = np.square(ctx.linvel[:, 2])
+        # 轮子空转：站立时轮子应基本不动（实测残留 |ω|≈1.27 rad/s = 7.6 cm/s）。
+        rw_vel = np.asarray(ctx.info["rw_vel"], dtype=get_global_dtype())
+        lw_vel = np.asarray(ctx.info["lw_vel"], dtype=get_global_dtype())
+        wheel_sq = np.square(rw_vel) + np.square(lw_vel)
 
         # 跳跃期间关闭 stand 惩罚（身体运动是跳的一部分，不该罚）
         jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         gate = np.where(jump_in_progress, 0.0, gate)
 
-        w_vel = float(rc.stand_vel_weight)
-        w_angvel = float(rc.stand_angvel_weight)
-        w_linvelz = float(rc.stand_linvelz_weight)
-        raw = w_vel * vel_sq + w_angvel * ang_vel_xy + w_linvelz * lin_vel_z
+        raw = (
+            vel_sq / self._STAND_VEL_MED
+            + ang_vel_xy / self._STAND_ANG_MED
+            + wheel_sq / self._STAND_WHEEL_MED
+        )
+
+        # ── 抖动项：罚「速度的变化率」，而不是速度本身 ──
+        # 慢速漂移已被 vel_sq 覆盖；而"来回抖"的均值≈0、瞬时 |v| 很小，
+        # vel_sq 几乎罚不到，但每步 Δv 很大 —— 这一项专门抓它。
+        # 与 vel_sq 互补：vel_sq 罚"有速度"，这里罚"速度在变"。
+        # 量纲由 _JITTER_*_REF 归一化，没有单独的权重。
+        dt = float(self._cfg.ctrl_dt)
+        cur_lin = np.stack([vx_now, vy_now], axis=1)
+        cur_ang = np.asarray(ctx.gyro[:, 0:2], dtype=cur_lin.dtype)
+        if self._stand_prev_lin is None:
+            self._stand_prev_lin = cur_lin.copy()
+            self._stand_prev_ang = cur_ang.copy()
+        # reset 后前两步吸附，避免 0 → v 的假跳变被计成抖动
+        warm = np.asarray(self._episode_steps < 2, dtype=bool)
+        self._stand_prev_lin[warm] = cur_lin[warm]
+        self._stand_prev_ang[warm] = cur_ang[warm]
+        acc_lin_sq = np.sum(np.square((cur_lin - self._stand_prev_lin) / dt), axis=1)
+        acc_ang_sq = np.sum(np.square((cur_ang - self._stand_prev_ang) / dt), axis=1)
+        raw = raw + (
+            acc_lin_sq / (self._JITTER_LIN_REF * self._JITTER_LIN_REF)
+            + acc_ang_sq / (self._JITTER_ANG_REF * self._JITTER_ANG_REF)
+        )
+        self._stand_prev_lin = cur_lin.copy()
+        self._stand_prev_ang = cur_ang.copy()
         return np.asarray(gate * raw, dtype=get_global_dtype())
 
     def _reward_dof_vel(self, ctx: RewardContext) -> np.ndarray:
@@ -2657,7 +3024,8 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         dtype = get_global_dtype()
         jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        base_z = np.asarray(ctx.info.get("base_z", np.zeros(ctx.num_envs)), dtype=dtype)
+        # 高度必须相对地面：base_z 是世界 z，坑/坡上整体平移，空中累积时长会被清零。
+        base_z = np.asarray(ctx.info.get("base_height_above_ground", np.zeros(ctx.num_envs)), dtype=dtype)
         world_z_vel = ctx.linvel[:, 2]
 
         # Landing detection: was in flight last step, now on ground
@@ -2792,11 +3160,13 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         return np.asarray(rew, dtype=dtype)
 
     def _reward_base_height_flight(self, ctx: RewardContext) -> np.ndarray:
-        """空中高度追踪奖励：目标高度 0.65m。jump_in_progress & was_in_flight gate."""
+        """空中高度追踪奖励：目标高度 0.65m（相对地面）。jump_in_progress & was_in_flight gate."""
         dtype = get_global_dtype()
         jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        base_height = np.asarray(ctx.info.get("base_z", np.zeros(ctx.num_envs)), dtype=dtype)
+        # 用实际离地高度（base_height_above_ground），不用世界 z：坑底/坡面上 base_z 会整体平移，
+        # 绝对目标 0.65m 永远够不到。平地时两者只差地面高度（约 0.02m），几乎不变。
+        base_height = np.asarray(ctx.info.get("base_height_above_ground", np.zeros(ctx.num_envs)), dtype=dtype)
         height_err = base_height - 0.65
         rew = np.exp(-np.abs(height_err) * 6.0) * jump_in_progress.astype(dtype) * was_in_flight.astype(dtype)
         return np.asarray(rew, dtype=dtype)
@@ -2834,33 +3204,56 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         return np.asarray(landing_air_time * landing_jump.astype(get_global_dtype()), dtype=get_global_dtype())
 
     def _reward_takeoff_extend(self, ctx: RewardContext) -> np.ndarray:
-        """蹬地伸腿：contact & z_vel > vz_threshold → L₀→0.31 (exp(-Σ|L₀-0.31|*4))。
-        仅地面蹬地阶段生效，离地后自动停，与 leg_tuck 不冲突。对着复旦 takeoff_extend。
+        """蹬地伸腿：contact & z_vel > vz_threshold → L₀→target（exp(-Σ|L₀-target|·decay)）。
+
+        目标从 0.31 提到 0.37：站立稳态 L₀≈0.29，0.31 的峰值落在"站着"附近，本项对
+        "再蹬一点"没有梯度；0.37 顶到 L₀ 可达上限（实测约 0.36），于是整段蹬伸过程
+        都在加分，且**过伸不再被扣分**（旧目标 0.31 时 L₀>0.31 反而降分）。
+
+        形状：两腿误差和 → exp(-err·decay)，decay 默认 4.0 /m。
+        仅地面蹬地阶段生效，离地后自动停，与 leg_tuck 不冲突。
         """
         dtype = get_global_dtype()
+        rc = self._cfg.reward_config
         jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         contact_filt = np.asarray(ctx.info.get("contact_filt", np.zeros((ctx.num_envs, 2), dtype=bool)), dtype=bool)
         contact = contact_filt.any(axis=1) if contact_filt.ndim > 1 else contact_filt
         z_vel = ctx.linvel[:, 2]
-        leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
-        leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
-
-        target_l0 = 0.31
-        l0_err = np.abs(leg_l - target_l0) + np.abs(leg_r - target_l0)
 
         # Ground push-off: contact & vz 超过通用门控
-        takeoff_mask = jump_in_progress & contact & (z_vel > float(getattr(self._cfg.reward_config, "vz_threshold", 0.15)))
+        takeoff_mask = jump_in_progress & contact & (z_vel > float(getattr(rc, "vz_threshold", 0.15)))
         if not np.any(takeoff_mask):
             return np.zeros(ctx.num_envs, dtype=dtype)
 
-        raw = np.exp(-l0_err * 4.0)
+        leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
+        leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
+
+        target_l0 = float(getattr(rc, "takeoff_extend_target_l0", 0.37))
+        decay = float(getattr(rc, "takeoff_extend_decay", 4.0))
+        l0_err = np.abs(leg_l - target_l0) + np.abs(leg_r - target_l0)
+
+        raw = np.exp(-l0_err * decay)
         return np.asarray(takeoff_mask.astype(dtype) * raw, dtype=dtype)
 
     def _reward_leg_tuck(self, ctx: RewardContext) -> np.ndarray:
-        """空中收腿奖励：L₀→0.17 (exp(-err * 4.0))。
+        """空中收腿奖励：L₀→0.17 (exp(-err * leg_tuck_decay(4.0)))。
 
-        门控 = jump_in_progress & (was_in_flight | 起跳窗口)，其中
-        起跳窗口 = (base_h > 0.33) & (vz > 0.2)，用来去掉 was_in_flight 的两步去抖。
+        门控 = jump_in_progress & (was_in_flight | 起跳窗口) & rising，其中
+        起跳窗口 = (base_h > leg_tuck_reach_height(0.30)) & rising，
+        ``rising = vz > leg_tuck_reach_vz(0.20)``。
+
+        已知副作用（实测，未修）：站立 base_h≈0.312 高于阈值 0.30，所以这条地面路
+        在站立时恒成立，窗口退化成"只要 vz>0.2"。[tuck-gate] 实测仅向上=213 / 仅离地=17，
+        即 97% 的分来自地面，且这时 L0 均值 0.307（腿并没有收回来）。
+
+        decay 保持复旦原值 4（可通过 reward.leg_tuck_decay 调）。注意 err 是**两腿误差之和**，
+        L0=0.31 时 err=0.28 → raw≈0.33。加大 decay 会减少"直腿白给分"，但同时削弱收腿梯度
+        （decay=4 → 值0.33/梯度-2.6 per m；decay=10 → 值0.06/梯度-1.2），二者不可兼得。
+
+        ``rising`` 同时作用于两条路：
+        - ``was_in_flight`` 只看接触力，不含速度，从台阶/坑沿掉下去时它也为真；
+          不加方向约束，下落段同样按收腿计分，等于奖励"掉下来"。
+        - 起跳窗口也要上升速度，避免"站着往上顶一下"就当收腿阶段。
         """
         dtype = get_global_dtype()
         jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
@@ -2869,19 +3262,68 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
 
         # 起跳窗口：高且仍在上升 → 零延迟开启（不必等 was_in_flight 的两步去抖）。
-        # 地面蹬伸段几乎不会满足（实测 52 步中仅 5 步着地），故不与 takeoff_extend 冲突。
+        # 门槛必须高于站立高度（0.312），否则窗口退化成"只要 vz>0.2"。
         base_h = np.asarray(ctx.info.get("base_height_above_ground", np.zeros(ctx.num_envs)), dtype=dtype)
         z_vel = ctx.linvel[:, 2]
-        reach_h = float(getattr(self._cfg, "leg_tuck_reach_height", 0.32))
-        reach_vz = float(getattr(self._cfg, "leg_tuck_reach_vz", 0.20))
-        takeoff_window = (base_h > reach_h) & (z_vel > reach_vz)
+        # 这三个参数是 BalanceRewardConfig 的字段（yaml 的 reward: 段），不在 env cfg 上。
+        _rc = self._cfg.reward_config
+        reach_h = float(getattr(_rc, "leg_tuck_reach_height", 0.30))
+        reach_vz = float(getattr(_rc, "leg_tuck_reach_vz", 0.20))
+        decay = float(getattr(_rc, "leg_tuck_decay", 4.0))
+        rising = z_vel > reach_vz
+        takeoff_window = (base_h > reach_h) & rising
 
         leg_tuck_err = np.abs(leg_l - 0.17) + np.abs(leg_r - 0.17)
-        active = jump_in_progress & (was_in_flight | takeoff_window)
-        # 复旦原形状 exp(-err*4)，权重取复旦 1.7 的 3 倍（5.1），
-        # 与其余跳跃项（复旦 ×3）保持同一比例。
-        raw = np.exp(-leg_tuck_err * 4.0) * active.astype(dtype)
+        # 两条路都要求上升速度 > reach_vz：下落 / 缓速上顶都不结算。
+        active = jump_in_progress & (was_in_flight | takeoff_window) & rising
+        # 形状 exp(-err*decay)：decay 由 reward.leg_tuck_decay 配置（默认 4）。
+        # 复旦原值 4 的曲线在腿长可观测区间（0.177~0.361）内几乎不衰减，见 docstring。
+        raw = np.exp(-leg_tuck_err * decay) * active.astype(dtype)
         return np.asarray(raw, dtype=dtype)
+
+    def _reward_stair_leg_tuck(self, ctx: RewardContext) -> np.ndarray:
+        """台阶地形专用收腿奖励：前方比后方高出一级台阶时把腿收起来。
+
+        与 ``leg_tuck`` 完全独立（新开一项，不并入原奖励）。触发条件只有几何，
+        不看跳跃状态：
+
+        ``门控 = 台阶地形 & (scan_back_above − scan_front_above > stair_leg_tuck_min_step)``
+
+        注意 ``scan_*_above`` 是"基座离地高度"，数值越大表示该点地形**越低**，
+        所以"前方地形更高"写成 ``back − front > 阈值``。
+
+        形状：单段线性，两腿取平均（不是 exp 连乘）。
+
+        ``raw = clip((soft_start − L₀) / (soft_start − target), 0, 1)``
+
+        为什么不用 ``leg_tuck`` 的 ``exp(-err*4)``：实测**最长腿长 0.361 m**，
+        完全伸直时 exp 只剩 ``exp(-4*0.19) ≈ 0.47`` 的两腿连乘值 0.22，几乎是个
+        常数偏置，梯度也饱和。``soft_start`` 贴在最长腿长上（0.37），曲线全部落在
+        可达区间内，斜率恒为 ``1/(0.37−0.17) = 5.0 /m``。
+        """
+        dtype = get_global_dtype()
+        rc = self._cfg.reward_config
+        on_stair = np.asarray(
+            ctx.info.get("on_stair_terrain", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
+        )
+        front = np.asarray(
+            ctx.info.get("scan_front_above", np.zeros(ctx.num_envs, dtype=dtype)), dtype=dtype
+        )
+        back = np.asarray(
+            ctx.info.get("scan_back_above", np.zeros(ctx.num_envs, dtype=dtype)), dtype=dtype
+        )
+        min_step = float(getattr(rc, "stair_leg_tuck_min_step", 0.10))
+        target = float(getattr(rc, "stair_leg_tuck_target", 0.17))
+        soft = float(getattr(rc, "stair_leg_tuck_soft_start", 0.37))
+        active = on_stair & ((back - front) > min_step)
+        leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
+        leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
+
+        span = max(soft - target, 1e-6)
+        shape_l = np.clip((soft - leg_l) / span, 0.0, 1.0)
+        shape_r = np.clip((soft - leg_r) / span, 0.0, 1.0)
+        raw = 0.5 * (shape_l + shape_r)
+        return np.asarray(raw * active.astype(dtype), dtype=dtype)
 
     def _reward_jump_vz(self, ctx: RewardContext) -> np.ndarray:
         """(removed - no state machine in Fudan-style jump)"""
@@ -2974,18 +3416,9 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         err_sq = np.square(target_accel - actual_accel)
         raw = np.where(in_deadzone, 1.0, np.exp(-err_sq / sigma))
 
-        _tilt = ctx.info["tilt"]
-        _theta_err = ctx.info["theta_err"]
-        _base_z = ctx.info["base_z"]
-
-        _target_z = ctx.info["commands"][:, 3]
-        _height_sigma = float(getattr(self._cfg.reward_config, "base_height_sigma", 0.05)) * 0.7
-        gating, _, _, _ = self._soft_posture_gate(
-            _tilt, _theta_err, _base_z, _target_z, low=0.6, high=1.0,
-            tilt_center=8.0, tilt_width=4.0,
-            swing_center=18.0, swing_width=6.0, height_low_width=_height_sigma,
-        )
-        return np.asarray(raw * gating, dtype=get_global_dtype())
+        # 该项未在 yaml 中配置，永远不参与 dispatch；原来用于门控的
+        # `_soft_posture_gate` 已删除，这里不去调用它，避免启用时立刻 AttributeError。
+        return np.asarray(raw, dtype=get_global_dtype())
 
     # ── 主计算：构建 context + dispatch ────────────────────────────
     def _compute_reward(
@@ -3115,44 +3548,69 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             if np.any(resample_mask):
                 num_resample = int(np.count_nonzero(resample_mask))
                 resample_indices = np.where(resample_mask)[0]
-                vx_low = float(self._curriculum.cmd_vel_range[0, 0])
-                vx_high = float(self._curriculum.cmd_vel_range[0, 1])
-                yaw_low = float(self._curriculum.cmd_yaw_range[0])
-                yaw_high = float(self._curriculum.cmd_yaw_range[1])
+                # 每个 env 用自己的课程边界（curriculum 按 env 独立升降）
+                _vel_env = np.asarray(self._curriculum.cmd_vel_range_env, dtype=dtype)[resample_indices]
+                _yaw_env = np.asarray(self._curriculum.cmd_yaw_range_env, dtype=dtype)[resample_indices]
+                vx_low_arr = _vel_env[:, 0].copy()
+                vx_high_arr = _vel_env[:, 1].copy()
+                yaw_low_arr = _yaw_env[:, 0].copy()
+                yaw_high_arr = _yaw_env[:, 1].copy()
 
-                # ── 地形相关 cmdvx 限制 ──
+                # ── 地形相关 cmdvx 限制 / 台阶偏置 ──
                 terrain_types = None
                 if hasattr(self, '_spawn'):
                     _get_terrain = getattr(self._spawn, "get_terrain_type_for", None)
                     if _get_terrain is not None:
                         terrain_types = _get_terrain(resample_indices)
                 if terrain_types is not None:
-                    t_vx_low, t_vx_high = get_terrain_cmdvx_limits(terrain_types)
-                    vx_low_arr = np.full(num_resample, vx_low, dtype=dtype)
-                    vx_high_arr = np.full(num_resample, vx_high, dtype=dtype)
-                    vx_low_arr = np.maximum(vx_low_arr, t_vx_low)
-                    vx_high_arr = np.minimum(vx_high_arr, t_vx_high)
+                    (
+                        vx_low_arr,
+                        vx_high_arr,
+                        t_min_abs_frac,
+                        yaw_low_arr,
+                        yaw_high_arr,
+                    ) = apply_stair_command_limits(
+                        terrain_types,
+                        vx_low_arr,
+                        vx_high_arr,
+                        yaw_low_arr,
+                        yaw_high_arr,
+                        self._cfg.commands,
+                    )
                 else:
-                    vx_low_arr = np.full(num_resample, vx_low, dtype=dtype)
-                    vx_high_arr = np.full(num_resample, vx_high, dtype=dtype)
+                    t_min_abs_frac = np.zeros(num_resample, dtype=dtype)
 
-                new_cmd = np.asarray(
-                    np.random.uniform(
-                        low=[vx_low, 0.0, yaw_low],
-                        high=[vx_high, 0.0, yaw_high],
-                        size=(num_resample, 3),
-                    ),
-                    dtype=dtype,
-                )
-                if terrain_types is not None:
-                    new_cmd[:, 0] = np.clip(new_cmd[:, 0], vx_low_arr, vx_high_arr)
+                use_buckets = self._buckets_active()
+                buckets = None
+                if use_buckets:
+                    new_cmd, buckets = self._sample_bucketed_commands(
+                        num_resample, vx_low_arr, vx_high_arr, yaw_low_arr, yaw_high_arr
+                    )
+                else:
+                    new_cmd = np.stack(
+                        [
+                            np.random.uniform(vx_low_arr, vx_high_arr),
+                            np.zeros(num_resample, dtype=dtype),
+                            np.random.uniform(yaw_low_arr, yaw_high_arr),
+                        ],
+                        axis=1,
+                    ).astype(dtype)
+                new_cmd[:, 0] = np.clip(new_cmd[:, 0], vx_low_arr, vx_high_arr)
 
                 zero_small_xy_commands(new_cmd, threshold=0.05)
+                # 台阶地形：把 |vx| 抬离 0（放在 zero_small 之后，否则刚抬起来的命令又被清零）。
+                # spin 分块本来要求 vx=0（就地旋转），不能抬，所以把它们的偏置清零。
+                _bias_frac = t_min_abs_frac
+                if buckets is not None:
+                    _bias_frac = np.where(np.asarray(buckets) == 2, 0.0, t_min_abs_frac)
+                new_cmd[:, 0] = apply_terrain_vx_bias(
+                    new_cmd[:, 0], vx_low_arr, vx_high_arr, _bias_frac
+                )
                 self._spin_mask[resample_indices] = False
-                high_yaw = np.abs(new_cmd[:, 2]) > 3.0
-                if np.any(high_yaw):
-                    new_cmd[high_yaw, 0] = 0.0
-                    self._spin_mask[resample_indices[high_yaw]] = True
+                # 旧规则「|yaw|>3 → vx 清零」已移除，vx/yaw 组合完全由分块决定
+                if buckets is not None:
+                    self._cmd_bucket_env[resample_indices] = buckets
+                    self._spin_mask[resample_indices[buckets == 2]] = True
                 standing_prob = float(getattr(self._cfg.commands, "rel_standing_envs", 0.0))
                 if standing_prob > 0.0:
                     standing = np.random.uniform(size=(num_resample,)) < min(standing_prob, 1.0)
@@ -3253,6 +3711,20 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
                 commands[:, 3] = np.minimum(self._h_assist_h_base + _want, _amax)
                 self._h_assist_baked = _want.copy()
 
+        # ── 台阶地形：每步兜底把 vx 抬到 stair_min_vx 以上 ──
+        # 采样路径里的 clip 会被后续的 spin 分块（vx 强制 0）、standing 清零等分支
+        # 覆盖掉，实测会出现台阶 env 的 vx=0。这里在命令最终写回前统一兜一次底，
+        # 保证台阶上任何一步都是"向前冲"。上界不碰，仍然跟随课程。
+        _floor = float(getattr(self._cfg.commands, "stair_min_vx", 0.0))
+        if _floor > 0.0:
+            if not hasattr(self, "_stair_env_mask"):
+                _gt = getattr(getattr(self, "_spawn", None), "get_terrain_type_for", None)
+                self._stair_env_mask = (
+                    stair_terrain_mask(_gt(np.arange(n))) if _gt is not None
+                    else np.zeros(n, dtype=bool)
+                )
+            enforce_stair_vx_floor(commands, self._stair_env_mask, _floor)
+
         info["commands"] = commands
         info["_cmd_resample_mask"] = resample_mask
 
@@ -3284,7 +3756,15 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         # 进入判据用固定高度区间，与 height_cmd 具体是多少无关
         _enter_rng = getattr(self._cfg.reward_config, "jump_enter_height_range", (0.20, 0.30))
         enter_lo, enter_hi = float(_enter_rng[0]), float(_enter_rng[1])
-        enter_now = has_jump_cmd & (~self._jump_entered) & (base_h >= enter_lo) & (base_h <= enter_hi)
+        # 台阶地形照常进入跳跃（复旦没有地形否决）：只要 cmd_jump 到位且高度落进窗口，
+        # 台阶 env 也会置 _jump_entered，跳跃奖励（encourage_jump / leg_tuck /
+        # base_height_flight …）在台阶上与平地同权；stair_leg_tuck 另按台阶掩码独立生效。
+        enter_now = (
+            has_jump_cmd
+            & (~self._jump_entered)
+            & (base_h >= enter_lo)
+            & (base_h <= enter_hi)
+        )
         self._jump_entered |= enter_now
         self._jump_entered &= has_jump_cmd
 
@@ -3293,9 +3773,9 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         info["commands"] = commands
 
     def _check_flight(self, sensors: dict, info: dict) -> None:
-        """Fudan style check_jump + 腿部接触判定：轮子、躯干、四条腿连杆都离地才算腾空。
+        """Fudan style exact copy of check_jump: simple wheel contact → was_in_flight.
 
-        base_air_time accumulation & reset happens in
+        Only contact filtering. base_air_time accumulation & reset happens in
         _reward_encourage_jump (exactly like Fudan).
         """
         wheel_contact = np.column_stack([
@@ -3310,33 +3790,11 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         # 去抖 2 步 → 1 步：只用本步接触判定（不再 OR 上一步），腾空判定提前 1 步，
         # 让 leg_tuck / line_z / flight 等 was_in_flight 门控的奖励早一步亮。
         # contact_filt 仍然保留供 takeoff_extend 使用。
-        wheels_off = np.all(~contact, axis=1)
         body_cf = sensors.get("base_body_contact_force", np.zeros(self._num_envs)).flatten()
-        body_off = body_cf < 1e-3
-        # 腿部连杆接触：只靠腿撑地把轮子抬起来不算腾空（否则 flight /
-        # wheel_air_height / leg_tuck 都能被“前摆腿抬轮”骗过，躯干其实没起跳）。
-        _leg_cf = np.zeros(self._num_envs, dtype=get_global_dtype())
-        for _leg_key in (
-            "left_front_leg_contact_force",
-            "left_front_child1_leg_contact_force",
-            "left_front_leg1_contact_force",
-            "left_rear_child1_leg2_contact_force",
-            "left_rear_leg_contact_force",
-            "left_rear_leg2_contact_force",
-            "left_rear_child1_leg1_contact_force",
-            "right_front_leg_contact_force",
-            "right_front_child1_leg_contact_force",
-            "right_front_leg1_contact_force",
-            "right_rear_child1_leg2_contact_force",
-            "right_rear_leg_contact_force",
-            "right_rear_leg2_contact_force",
-            "right_rear_child1_leg1_contact_force",
-        ):
-            _leg_val = sensors.get(_leg_key)
-            if _leg_val is not None:
-                _leg_cf += np.asarray(_leg_val, dtype=get_global_dtype()).reshape(-1)
-        legs_off = _leg_cf < 1.0
-        off_now = wheels_off & body_off & legs_off
+        # 真正离地：两轮 + base + 全部腿部连杆都无接触。只看轮子会把"腿撑地/蹭地"当成腾空。
+        off_now = compute_airborne_mask(
+            wheel_contact, body_cf, sensors.get("leg_contact_forces")
+        )
         # 连续离地步数；落地那一步 off_now=False，_air_last 保留“这一段一共离地几步”
         self._air_streak = np.where(off_now, self._air_streak + 1, 0).astype(np.int32)
         self._air_last = np.where(off_now, self._air_streak, self._air_last).astype(np.int32)
@@ -3422,15 +3880,17 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
                 self._h_assist_offset = np.zeros(n, dtype=dtype)
                 self._h_assist_timer = np.zeros(n, dtype=np.int32)
                 _tn = tuple(getattr(self._spawn, "_terrain_type_names", ()) or ())
-                self._h_assist_stairs_col = int(_tn.index("pyramid_stairs")) if "pyramid_stairs" in _tn else -1
+                self._h_assist_stair_cols = tuple(
+                    i for i, nm in enumerate(_tn) if nm in ("pyramid_stairs", "pyramid_stairs_inv")
+                )
             hold_steps = max(int(round(float(getattr(self._cfg.commands, "step_height_assist_hold_time", 1.5)) / float(self._cfg.ctrl_dt))), 1)
             rf_h = np.asarray(self._backend.get_sensor_data(self._cfg.sensor.base_height_rangefinder), dtype=dtype)
             if rf_h.ndim == 2:
                 rf_h = rf_h[:, 0]
             _cols = getattr(self._spawn, "type_cols", None)
             stairs_mask = (
-                np.asarray(_cols == self._h_assist_stairs_col, dtype=bool)
-                if _cols is not None and self._h_assist_stairs_col >= 0
+                np.isin(np.asarray(_cols), np.asarray(self._h_assist_stair_cols, dtype=np.int64))
+                if _cols is not None and self._h_assist_stair_cols
                 else np.zeros(n, dtype=bool)
             )
             jip_h = np.asarray(state.info.get("jump_in_progress", np.zeros(n, dtype=bool)), dtype=bool)
@@ -3574,6 +4034,20 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             "right_wheel_cf_z": np.asarray(
                 self._backend.get_sensor_data(self._cfg.sensor.right_wheel_contact_force), dtype=get_global_dtype(),
             )[:, -1].reshape(-1, 1),
+            # 腿部接触力：(n, 14)，供 compute_airborne_mask 判定"全部离地"
+            "leg_contact_forces": np.stack(
+                [
+                    np.linalg.norm(
+                        np.asarray(
+                            self._backend.get_sensor_data(getattr(self._cfg.sensor, _f)),
+                            dtype=get_global_dtype(),
+                        )[:, -3:],
+                        axis=1,
+                    )
+                    for _f in LEG_CONTACT_SENSOR_FIELDS
+                ],
+                axis=1,
+            ),
             "base_body_contact_force": np.linalg.norm(
                 np.asarray(
                     self._backend.get_sensor_data(self._cfg.sensor.base_body_contact_force), dtype=get_global_dtype(),
@@ -3819,9 +4293,9 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
 
         if not hasattr(self, '_kin_diag_printed'):
             object.__setattr__(self, '_kin_diag_printed', True)
-            print(f"  [KIN-DIAG] J_lf/J_lr={float(self._vmc_J_lf[0]):.2f}/{float(self._vmc_J_lr[0]):.2f}  "
-                  f"J_rf/J_rr={float(self._vmc_J_rf[0]):.2f}/{float(self._vmc_J_rr[0]):.2f}  "
-                  f"τ[:4]={torques[0,:4]}  FF={float(self._vmc_F[0,0]):.1f}/{float(self._vmc_F[0,1]):.1f}")
+            #  print(f"  [KIN-DIAG] J_lf/J_lr={float(self._vmc_J_lf[0]):.2f}/{float(self._vmc_J_lr[0]):.2f}  "
+            #       f"J_rf/J_rr={float(self._vmc_J_rf[0]):.2f}/{float(self._vmc_J_rr[0]):.2f}  "
+            #       f"τ[:4]={torques[0,:4]}  FF={float(self._vmc_F[0,0]):.1f}/{float(self._vmc_F[0,1]):.1f}")
 
         return {
             "torques": torques,
@@ -3865,21 +4339,37 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         wheel_world_z = np.minimum(c_left_z, c_right_z)
         g_body = sensors["gravity_body"]
         _scan_base = combined_base_height_from_scan(self)
-        # 地面高度：有地形采样器时是真实地形高度；无采样器（平地）时
-        # _scan_base 回退成 base_z，于是 ground_z 恰为 0。
-        ground_z = sensors["base_pos"][:, 2] - _scan_base
+        # 地面高度：直接向地形采样器要基座脚下的地面世界 z（真实地形高度）。
+        ground_z = terrain_height_below_base(self)
+        # wheel_air_height 专用地面参考：必须和 wheel_world_z 用同一个基座参考系。
+        # wheel_world_z 由 _compute_vmc_contact_world_z 用 sensors["base_pos"] 算出，
+        # 而该传感器比 qpos 根（combined_base_height_from_scan / 采样器用的是它）高
+        # 约 0.155*up_z。这里保留同一个偏移，两者相减才是真实轮子离地高度；
+        # 若改用 terrain_height_below_base，wheel_h 会被整体抬高 0.15
+        # （实测站立时 0.02 → 0.17，ratio 0.01 → 0.85）。
+        wheel_ground_z = sensors["base_pos"][:, 2] - _scan_base
         base_height = _scan_base + 0.141 * sensors["upvector"][:, 2]
+        # 台阶地形专用：前/后扫描点的离地高度（含 hip 偏移，口径同 base_height_above_ground）
+        _front_above, _back_above = self._scan_pair_above_ground()
+        _stair_mask = self._stair_terrain_mask()
         body_corner_min_z = _scan_base - np.abs(g_body[:, 0]) * 0.28 - np.abs(g_body[:, 1]) * 0.14
         theta_err = np.maximum(np.abs(rw_theta - swing_target_theta), np.abs(lw_theta - swing_target_theta))
-        height_sigma = float(getattr(self._cfg.reward_config, "base_height_sigma", 0.05)) * 0.7
-        tracking_gate, g_tilt, g_swing, g_height = self._soft_posture_gate(
-            tilt, theta_err, sensors["base_pos"][:, 2], info["commands"][:, 3],
-            low=0.6, high=1.2, height_low_width=height_sigma,
-        )
         info.update({
             "tilt": tilt,
             "base_z": sensors["base_pos"][:, 2],
             "base_height_above_ground": _scan_base + 0.141 * sensors["upvector"][:, 2],
+            "wheel_ground_z": wheel_ground_z,
+            "scan_front_above": (
+                _front_above
+                if _front_above is not None
+                else np.zeros(self._num_envs, dtype=get_global_dtype())
+            ),
+            "scan_back_above": (
+                _back_above
+                if _back_above is not None
+                else np.zeros(self._num_envs, dtype=get_global_dtype())
+            ),
+            "on_stair_terrain": _stair_mask,
             "body_corner_min_z": body_corner_min_z,
             "theta_err": theta_err,
             "torques": kin["torques"],
@@ -3921,10 +4411,6 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             "_prev_leg_len": self._prev_leg_len.copy(),
             "wheel_world_z": wheel_world_z,
             "ground_z": ground_z,
-            "tracking_gate": tracking_gate,
-            "g_tilt": g_tilt,
-            "g_swing": g_swing,
-            "g_height": g_height,
             "spin_mask": self._spin_mask,
             "was_in_flight": self.was_in_flight,
             "base_air_time": getattr(self, '_base_air_time', np.zeros(self._num_envs, dtype=self._np_dtype)),
@@ -3967,12 +4453,168 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         _p_tot = np.maximum(_p_l, 0.0) + np.maximum(_p_r, 0.0)
         _p_lim = np.maximum(np.asarray(self._wheel_power_cmd, dtype=_p_tot.dtype), 1e-6)  # per-env 上限命令 (W)
         info["wheel_power"] = _p_tot
-        info["wheel_power_cmd"] = _p_lim.reshape(-1, 1)              # 观测第 10 维：P_max/P_ref
+        info["wheel_power_cmd"] = _p_lim.reshape(-1, 1)              # 观测：P_max/P_ref
         info["wheel_power_ratio"] = _p_tot / _p_lim                  # 用于奖励（相对上限）
         info["wheel_power_err"] = 1.0 - info["wheel_power_ratio"]
         info["wheel_power_margin_w"] = _p_lim - _p_tot               # 瓦数余量
 
+    def _buckets_active(self) -> bool:
+        """指令分块是否启用（任一区间占比 > 0）。"""
+        cc = self._cfg.commands
+        if not bool(getattr(cc, "cmd_buckets_enabled", False)):
+            return False
+        dash_rel = float(getattr(cc, "dash_rel_envs", 0.0))
+        if int(self.step_counter) < int(getattr(cc, "dash_start_steps", 0)):
+            dash_rel = 0.0
+        return dash_rel > 0.0 or float(getattr(cc, "spin_rel_envs", 0.0)) > 0.0
+
+    @staticmethod
+    def _clip_ranges_to_cmd_range(
+        ranges: list[tuple[float, float]], lo: float, hi: float
+    ) -> list[tuple[float, float]]:
+        """把区间列表 clip 进课程范围 ``[lo, hi]``，被夹空的区间丢弃。
+
+        全部被夹空时退回整个课程范围 ``[(lo, hi)]``：此时 dash 与 normal 的 vx 同分布，
+        只保留 dash 的 yaw 约束，等课程涨上来后自动恢复成高速区间。
+        """
+        out: list[tuple[float, float]] = []
+        for a, b in ranges:
+            a2 = max(min(float(a), float(b)), float(lo))
+            b2 = min(max(float(a), float(b)), float(hi))
+            if a2 < b2:
+                out.append((a2, b2))
+        return out or [(float(lo), float(hi))]
+
+    @staticmethod
+    def _pick_range_per_env(
+        ranges: list[tuple[float, float]], lo_env: np.ndarray, hi_env: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """把区间列表逐 env clip 进各自的 ``[lo_env, hi_env]``，每个 env 抽一个仍非空的区间。
+
+        全部被夹空时退回该 env 自己的 ``[lo_env, hi_env]``，与
+        :meth:`_clip_ranges_to_cmd_range` 的标量语义一致。
+        """
+        if len(ranges) == 0:
+            # 空区间列表：退回各 env 的课程范围（旧实现靠 _clip_ranges_to_cmd_range 兜底）
+            return lo_env, hi_env
+        R = np.sort(np.asarray(ranges, dtype=np.float64).reshape(-1, 2), axis=1)
+        a = np.maximum(R[:, 0][None, :], lo_env[:, None])
+        b = np.minimum(R[:, 1][None, :], hi_env[:, None])
+        keys = np.where(b > a, np.random.random((lo_env.size, R.shape[0])), np.inf)
+        row = np.arange(lo_env.size)
+        idx = np.argmin(keys, axis=1)
+        ok = np.isfinite(keys[row, idx])
+        return np.where(ok, a[row, idx], lo_env), np.where(ok, b[row, idx], hi_env)
+
+    def _sample_bucketed_commands(
+        self,
+        n: int,
+        vx_low: float | np.ndarray,
+        vx_high: float | np.ndarray,
+        yaw_low: float | np.ndarray,
+        yaw_high: float | np.ndarray,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """按 env 互斥分块采样 (vx, 0, yaw)，返回 ``(commands, buckets)``。
+
+        ``vx_low`` / ``vx_high`` / ``yaw_low`` / ``yaw_high`` 允许是标量（全体共享）或
+        长度 ``n`` 的数组（每个 env 用自己的课程边界）。数组形式下所有分块逐 env 取界，
+        三块配比与标量版完全一致。
+
+        顺序是 **先 clip、再分块**：dash 的高速区间先被 clip 进该 env 的课程范围
+        ``[vx_low, vx_high]``，再在 clip 后的区间里采样，所以任何分块的指令都不会
+        超过该 env 课程当前允许的速度。
+
+        buckets: 0 = normal（vx 走课程范围，yaw 限在 normal_yaw_limit 内）、
+                 1 = dash（vx 取 clip 后的 dash_lin_vel_ranges）、
+                 2 = spin（vx = 0，yaw 取 spin_yaw_ranges）。
+        三块用一次均匀抽样切分，所以同一策略内配比稳定，且 dash/spin 互不重叠。
+        """
+        cc = self._cfg.commands
+        dtype = self._np_dtype
+        cmds = np.zeros((n, 3), dtype=dtype)
+        buckets = np.zeros((n,), dtype=np.int8)
+        if n == 0:
+            return cmds, buckets
+
+        def _as_env_array(x: float | np.ndarray) -> np.ndarray:
+            arr = np.asarray(x, dtype=np.float64).reshape(-1)
+            return np.full(n, float(arr[0])) if arr.size == 1 else arr
+
+        vx_lo = _as_env_array(vx_low)
+        vx_hi = _as_env_array(vx_high)
+        yaw_lo = _as_env_array(yaw_low)
+        yaw_hi = _as_env_array(yaw_high)
+
+        dash_rel = float(getattr(cc, "dash_rel_envs", 0.0))
+        if int(self.step_counter) < int(getattr(cc, "dash_start_steps", 0)):
+            dash_rel = 0.0
+        spin_rel = float(getattr(cc, "spin_rel_envs", 0.0))
+        dash_rel = float(np.clip(dash_rel, 0.0, 1.0))
+        spin_rel = float(np.clip(spin_rel, 0.0, 1.0 - dash_rel))
+
+        u = np.random.uniform(size=(n,))
+        dash_mask = u < dash_rel
+        spin_mask = (u >= dash_rel) & (u < dash_rel + spin_rel)
+        normal_mask = ~(dash_mask | spin_mask)
+
+        # ── normal：该 env 的课程范围采样，yaw 收在 normal_yaw_limit 内 ──
+        if int(normal_mask.sum()) > 0:
+            ny = float(getattr(cc, "normal_yaw_limit", 3.0))
+            y_lim = np.maximum(
+                0.0, np.minimum(np.minimum(np.abs(yaw_lo), np.abs(yaw_hi)), ny)
+            )
+            m = normal_mask
+            cmds[m, 0] = np.random.uniform(vx_lo[m], vx_hi[m])
+            cmds[m, 2] = np.random.uniform(-y_lim[m], y_lim[m])
+
+        # ── dash：区间先 clip 进该 env 的课程范围，再在 clip 后的区间里采样 ──
+        n_dash = int(dash_mask.sum())
+        if n_dash > 0:
+            m = dash_mask
+            dash_mode = str(getattr(cc, "dash_range_mode", "slice")).lower()
+            hi_pos = np.maximum(0.0, vx_hi[m])
+            hi_neg = np.maximum(0.0, -vx_lo[m])
+            sgn = np.where(np.random.uniform(size=n_dash) < 0.5, 1.0, -1.0)
+            cap = np.where(sgn > 0.0, hi_pos, hi_neg)
+            if dash_mode == "density":
+                # 幂律密度：|vx| = hi · U^(1/(k+1))，p(|vx|) ∝ |vx|^k（形状非矩形）
+                k = max(0.0, float(getattr(cc, "dash_power", 3.0)))
+                mag = cap * np.power(np.random.uniform(size=n_dash), 1.0 / (k + 1.0))
+                cmds[m, 0] = (sgn * mag).astype(dtype)
+            elif dash_mode == "slice":
+                # 课程范围的上 (1-frac) 段，矩形（形状与 absolute 相同），随课程等比伸缩
+                frac = float(np.clip(getattr(cc, "dash_slice_low_frac", 0.642857), 0.0, 1.0))
+                cmds[m, 0] = (sgn * np.random.uniform(frac * cap, cap)).astype(dtype)
+            else:
+                raw_ranges = [
+                    tuple(map(float, r)) for r in getattr(cc, "dash_lin_vel_ranges", []) if len(r) == 2
+                ]
+                lo, hi = self._pick_range_per_env(raw_ranges, vx_lo[m], vx_hi[m])
+                cmds[m, 0] = np.random.uniform(lo, hi)
+
+            dash_yaw_ranges = [
+                tuple(map(float, r)) for r in getattr(cc, "dash_yaw_ranges", []) if len(r) == 2
+            ]
+            ylo, yhi = self._pick_range_per_env(dash_yaw_ranges, yaw_lo[m], yaw_hi[m])
+            cmds[m, 2] = np.random.uniform(ylo, yhi)
+            buckets[m] = 1
+
+        # ── spin：原地旋转（yaw 区间同样先 clip 进该 env 的课程 yaw 范围）──
+        n_spin = int(spin_mask.sum())
+        if n_spin > 0:
+            m = spin_mask
+            spin_yaw_ranges = [
+                tuple(map(float, r)) for r in getattr(cc, "spin_yaw_ranges", []) if len(r) == 2
+            ]
+            ylo, yhi = self._pick_range_per_env(spin_yaw_ranges, yaw_lo[m], yaw_hi[m])
+            cmds[m, 2] = np.random.uniform(ylo, yhi)
+            cmds[m, 0] = 0.0
+            buckets[m] = 2
+
+        return cmds, buckets
+
     def _accumulate_curriculum_stats(self, info: dict, local_linvel: np.ndarray, commands: np.ndarray, gyro: np.ndarray) -> None:
+        self._last_commands = commands  # 仅供 debug 打印分块统计，不参与任何逻辑
         self._episode_vel_sum += np.abs(local_linvel[:, 0])
         self._episode_cmd_vel_sum += np.abs(commands[:, 0])
 
@@ -4006,12 +4648,16 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         skip_jump = jump_in_progress  # 跳跃中高度目标大幅变化，不用于 curriculum 评估
         self._episode_height_err_sum += np.where(skip_jump, 0.0, np.abs(roll_aware_height - target_height))
     
-    #打印调试信息，每200步打印一次
+    # 打印调试信息，间隔由 cfg.debug_every_n_steps 控制（默认 2400 控制步 ≈ 100 iter）
     def _debug_print(
         self, info, reward, commands, sensors, tilt, base_body_contact_force,
     ):
-        steps = info.get("steps", np.zeros((self._num_envs,), dtype=np.uint32))
-        if int(steps[0]) % 200 != 0:
+        # 用内部计数器而不是 steps[0]：env 0 重置后 steps 会归零，导致打印频率远高于设定值。
+        if not hasattr(self, "_debug_state_count"):
+            object.__setattr__(self, "_debug_state_count", 0)
+        object.__setattr__(self, "_debug_state_count", self._debug_state_count + 1)
+        _every = max(int(getattr(self._cfg, "debug_every_n_steps", 2400)), 1)
+        if self._debug_state_count % _every != 0:
             return
 
         gyro = sensors["gyro"]
@@ -4032,11 +4678,8 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         vx_cmd_abs = float(np.mean(np.abs(commands[:, 0])))
         vx_cmd_mean = float(np.mean(commands[:, 0]))
         vz_raw = float(np.mean(np.abs(world_linvel[:, 2])))
-        wxy_raw = float(np.mean(np.sqrt(np.sum(np.square(gyro[:, :2]), axis=1))))  # 俯仰/滚转角速度幅值
-        wz_raw = float(np.mean(gyro[:, 2]))                                          # 真实 yaw 角速度 (rad/s)
-        wz_abs = float(np.mean(np.abs(gyro[:, 2])))                                  # |yaw 角速度|
-        yaw_cmd_mean = float(np.mean(commands[:, 2]))                                # yaw 命令 (rad/s，带符号)
-        yaw_cmd_abs = float(np.mean(np.abs(commands[:, 2])))                         # |yaw 命令|
+        angv_raw = float(np.mean(np.sqrt(np.sum(np.square(gyro[:, :2]), axis=1))))
+        angv_cmd_abs = float(np.mean(np.abs(commands[:, 2])))
         wheel_v_raw = float(np.mean(info["wheel_vel_avg"]))
         rw_vel_raw = float(np.mean(info["rw_vel"]))
         lw_vel_raw = float(np.mean(info["lw_vel"]))
@@ -4229,25 +4872,66 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         _assist_done = getattr(self, "_h_assist_done", [])
         _assist_end_n = len(_assist_done)
         _assist_end_mean = float(np.mean(_assist_done)) if _assist_end_n else -1.0
-        print(f"  [h]    base_h={base_h_mean:.3f}(abs:{base_z_mean:.3f})  h={h_mean:.3f}/tg={h_tg_mean:.3f}  |  L0=({vmc_l0_l:.3f},{vmc_l0_r:.3f})  roll_tgt=({tgt_l:.3f},{tgt_r:.3f})  |  assist={int(np.sum(getattr(self, '_h_assist_timer', np.zeros(self._num_envs, dtype=np.int32)) > 0))}  assist_end={_assist_end_mean:.3f}(n={_assist_end_n})")
+        # 高度扫描里"机体后一格 / 前一格"那两点（y 取 0，x 取最接近 -0.2 / +0.2 的列）。
+        # 正下方那点没有信息量：它的 xy 就是 base_xy，结果恒等于 base_h。
+        _scan_xs = self._cfg.terrain_scan.measured_points_x
+        _scan_ys = self._cfg.terrain_scan.measured_points_y
+        _raw_scan, _raw_base_pos = raw_height_scan_obs(self, int(self._num_envs))
+        _box_scan = self._surface_height_at_scan_points()
+
+        def _scan_point(target_x: float):
+            """返回 (坐标标签, box 口径高度, hfield 口径高度)，口径同 base_h（含 +0.141*up_z）。"""
+            _xs_arr = np.asarray(_scan_xs, dtype=np.float64)
+            _ys_arr = np.asarray(_scan_ys, dtype=np.float64)
+            _i = int(np.argmin(np.abs(_xs_arr - target_x)))
+            _j = int(np.argmin(np.abs(_ys_arr)))
+            _idx = _i * len(_scan_ys) + _j
+            _label = f"({_scan_xs[_i]:+.2f},{_scan_ys[_j]:+.2f})"
+            _hip_off = float(np.mean(0.141 * upvector[:, 2]))
+            _box_v = None
+            _hfield_v = None
+            if _box_scan is not None:
+                _surf, _surf_base_pos = _box_scan
+                _box_v = float(np.mean(_surf_base_pos[:, 2] - _surf[:, _idx]) + _hip_off)
+            if (
+                _raw_scan is not None
+                and _raw_base_pos is not None
+                and _raw_scan.shape[1] > _idx
+            ):
+                _hfield_v = float(
+                    np.mean(_raw_base_pos[:, 2] - _raw_scan[:, _idx]) + _hip_off
+                )
+            return _label, _box_v, _hfield_v
+
+        _back_label, _back_box, _back_hfield = _scan_point(-0.2)
+        _front_label, _front_box, _front_hfield = _scan_point(0.2)
+        if _back_box is None and _back_hfield is None:
+            _mid_tag = "scan_back=n/a  "
+        else:
+            _mid_tag = f"scan_back={_back_label} box={_back_box:.3f} hfield={_back_hfield:.3f}  "
+            if _front_box is not None:
+                _mid_tag += f"scan_front={_front_label} box={_front_box:.3f}  "
+            if _back_box is not None and _front_box is not None:
+                # box/hfield 值是"基座离地高度"，越大地形越低。
+                # 换成直观的地形高差：正 = 前面比后面高（要上台阶）。
+                _mid_tag += f"Δ前-后={_back_box - _front_box:+.3f}  "
+        _on_stair = np.asarray(
+            info.get("on_stair_terrain", np.zeros(self._num_envs, dtype=bool)), dtype=bool
+        )
+        _delta = np.asarray(
+            info.get("scan_back_above", np.zeros(self._num_envs)), dtype=np.float64
+        ) - np.asarray(info.get("scan_front_above", np.zeros(self._num_envs)), dtype=np.float64)
+        _tuck_min = float(getattr(self._cfg.reward_config, "stair_leg_tuck_min_step", 0.10))
+        _fire = _on_stair & (_delta > _tuck_min)
+        _mid_tag += f"stair={int(_on_stair.sum())} fire={int(_fire.sum())} Δmax={float(_delta.max()):+.3f}  "
+        print(f"  [h]    base_h={base_h_mean:.3f}(abs:{base_z_mean:.3f})  {_mid_tag}h={h_mean:.3f}/tg={h_tg_mean:.3f}  |  L0=({vmc_l0_l:.3f},{vmc_l0_r:.3f})  roll_tgt=({tgt_l:.3f},{tgt_r:.3f})  |  assist={int(np.sum(getattr(self, '_h_assist_timer', np.zeros(self._num_envs, dtype=np.int32)) > 0))}  assist_end={_assist_end_mean:.3f}(n={_assist_end_n})")
         print(f"  [joint] jpos=({float(np.rad2deg(np.mean(self._debug_joint_pos[:, 0]))):+.1f},{float(np.rad2deg(np.mean(self._debug_joint_pos[:, 1]))):+.1f},{float(np.rad2deg(np.mean(self._debug_joint_pos[:, 2]))):+.1f},{float(np.rad2deg(np.mean(self._debug_joint_pos[:, 3]))):+.1f})°  tgt=({np.rad2deg(pol_lf):+.1f},{np.rad2deg(pol_rf):+.1f},{np.rad2deg(pol_lr):+.1f},{np.rad2deg(pol_rr):+.1f})°")
 
         policy_lw_raw = float(np.mean(info["current_actions"][:, 4]))
         policy_rw_raw = float(np.mean(info["current_actions"][:, 5]))
-        print(f"  [vel]  vx={vx_mean:+.3f}(tg:{vx_cmd_mean:+.3f})  |vx|={vx_abs:.3f}(tg:{vx_cmd_abs:.3f})  vz={vz_raw:+.3f}  wz={wz_raw:+.3f}(tg:{yaw_cmd_mean:+.3f})  |wz|={wz_abs:.3f}(tg:{yaw_cmd_abs:.3f})  wxy={wxy_raw:+.3f}  yaw_err={yaw_err_deg:+.1f}°")
+        print(f"  [vel]  vx={vx_mean:+.3f}(tg:{vx_cmd_mean:+.3f})  |vx|={vx_abs:.3f}(tg:{vx_cmd_abs:.3f})  vz={vz_raw:+.3f}  w={angv_raw:+.3f}(tg:{angv_cmd_abs:.3f})  yaw_err={yaw_err_deg:+.1f}°")
         print(f"  [wheel] avg={wheel_v_raw * 0.06:+.3f}m/s  lw={lw_vel_raw * 0.06:+.3f}  rw={rw_vel_raw * 0.06:+.3f}  |  pol_lw={policy_lw_raw:+.1f}(v={policy_lw_raw * 0.06:+.2f})  pol_rw={policy_rw_raw:+.1f}(v={policy_rw_raw * 0.06:+.2f})  |  max={max(float(np.max(info['rw_vel'])), float(np.max(info['lw_vel']))) * 0.06:+.2f}  min={min(float(np.min(info['rw_vel'])), float(np.min(info['lw_vel']))) * 0.06:+.2f}")
         print(f"  [vmc]   θ_l={all_vmc_l:+.1f}°  θ_r={all_vmc_r:+.1f}°  φ₀=({vmc_phi0_l:.1f},{vmc_phi0_r:.1f})°  C=({vmc_l_x:+.3f},{vmc_l_z:+.3f})({vmc_r_x:+.3f},{vmc_r_z:+.3f})  θ̇_vel={swing_vel_raw:+.1f}°/s  step={int(self._episode_steps.mean())}")
-        _pw_ratio = info.get("wheel_power_ratio")
-        if _pw_ratio is not None:
-            _pr = np.asarray(_pw_ratio, dtype=np.float64).reshape(-1)
-            _pr = _pr[np.isfinite(_pr)]
-            if _pr.size:
-                print(f"  [power] ratio mean={_pr.mean():.3f} p50={np.percentile(_pr, 50):.3f} "
-                      f"p90={np.percentile(_pr, 90):.3f} p99={np.percentile(_pr, 99):.3f} max={_pr.max():.3f}  "
-                      f"P̂={np.mean(np.asarray(info['wheel_power'], dtype=np.float64)):.1f}W  "
-                      f"P_max={np.mean(np.asarray(info['wheel_power_cmd'], dtype=np.float64)):.1f}W  "
-                      f"超阈={(100.0 * np.mean(_pr > 0.95)):.1f}%")
-
 
         if fwd_mask.sum() > 0:
             fwd_policy_lw = float(np.mean(info['current_actions'][fwd_mask, 4]))
@@ -4265,16 +4949,11 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         print(f"  [fwd]  cmd_vx={fwd_cmd_vx:+.2f}  vx={fwd_vx:+.2f}  wheel={fwd_wheel_avg:+.2f}(lw:{fwd_lw_v:+.2f}/rw:{fwd_rw_v:+.2f})  pol=({fwd_policy_lw:+.1f},{fwd_policy_rw:+.1f})  θ_l={fwd_vmc_l:+.1f}°  θ_r={fwd_vmc_r:+.1f}°")
         print(f"  [bwd]  cmd_vx={bwd_cmd_vx:+.2f}  vx={bwd_vx:+.2f}  wheel={bwd_wheel_avg:+.2f}(lw:{bwd_lw_v:+.2f}/rw:{bwd_rw_v:+.2f})  pol=({bwd_policy_lw:+.1f},{bwd_policy_rw:+.1f})  θ_l={bwd_vmc_l:+.1f}°  θ_r={bwd_vmc_r:+.1f}°")
 
-        posture_gate = float(np.mean(info.get("tracking_gate", np.ones(self._num_envs))))
-        g_tilt_val = float(np.mean(info.get("g_tilt", np.ones(self._num_envs))))
-        g_swing_val = float(np.mean(info.get("g_swing", np.ones(self._num_envs))))
-        g_height_val = float(np.mean(info.get("g_height", np.ones(self._num_envs))))
-
         sigma_arr_debug = float(getattr(self._cfg.reward_config, "base_height_sigma", 0.05))
         sigma_mean = sigma_arr_debug
         height_err_mean = float(np.mean(np.abs(info.get("base_height_above_ground", np.zeros_like(commands[:, 3])) - commands[:, 3])))
         height_err_max = float(np.max(np.abs(info.get("base_height_above_ground", np.zeros_like(commands[:, 3])) - commands[:, 3])))
-        print(f"  [h_rwd] sigma={sigma_mean:.4f}  err_mean={height_err_mean:.4f}  err_max={height_err_max:.4f}  gate(t/s/h)={g_tilt_val:.3f}/{g_swing_val:.3f}/{g_height_val:.3f}")
+        print(f"  [h_rwd] sigma={sigma_mean:.4f}  err_mean={height_err_mean:.4f}  err_max={height_err_max:.4f}")
 
         wheel_z = info.get("wheel_world_z")
         if wheel_z is not None:
@@ -4306,6 +4985,14 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         print(f"  [cmd_curriculum] promote={_promote_n} demote={_demote_n} (since last debug)  "
               f"vx_range 全体均值=[{float(_vr[:, 0].mean()):+.2f},{float(_vr[:, 1].mean()):+.2f}]  "
               f"最宽=[{float(_vr[:, 0].min()):+.2f},{float(_vr[:, 1].max()):+.2f}]")
+        if bool(getattr(self._cfg.commands, "cmd_buckets_enabled", False)):
+            _bc = np.bincount(np.asarray(self._cmd_bucket_env, dtype=np.int64), minlength=3)
+            _cm = getattr(self, "_last_commands", None)
+            _dash_vx = ""
+            if _cm is not None and _bc[1] > 0:
+                _dash_vx = f"  dash|vx|均值={np.abs(_cm[self._cmd_bucket_env == 1, 0]).mean():.2f}"
+            print(f"  [cmd_buckets] normal={_bc[0]} dash={_bc[1]} spin={_bc[2]}  "
+                  f"(占比 {_bc[0]/max(_bc.sum(),1):.0%}/{_bc[1]/max(_bc.sum(),1):.0%}/{_bc[2]/max(_bc.sum(),1):.0%}){_dash_vx}")
         _diag = getattr(self._curriculum, "_last_cmd_diag", None)
         if _diag is not None and _diag["mean_tracking"].size > 0:
             _mt = _diag["mean_tracking"]
@@ -4328,31 +5015,34 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
             self._terrain_lv_prev = _lv.copy()
             # 每种地形的速度范围：课程名义 → 地形夹紧后 → 本步实际采样
             _vr_env = np.asarray(self._curriculum.cmd_vel_range_env)
-            _t_lo, _t_hi = get_terrain_cmdvx_limits(_types.tolist())
+            _t_lo, _t_hi, _t_frac = get_terrain_cmdvx_limits(_types.tolist())
             _eff_lo = np.maximum(_vr_env[:, 0], _t_lo)
             _eff_hi = np.minimum(_vr_env[:, 1], _t_hi)
+            # 地形不限速时 _t_hi / _t_lo 是 inf，打印时回落到课程边界（真正生效的那个）
+            _eff_hi_show = np.where(np.isfinite(_eff_hi), _eff_hi, _vr_env[:, 1])
+            # 台阶偏置：|vx| 的抬升下限（0 = 该地形不偏置）
+            _eff_lo_show = np.where(np.isfinite(_eff_lo), _eff_lo, _vr_env[:, 0])
+            _vx_floor = _t_frac * np.maximum(np.abs(_eff_lo_show), np.abs(_eff_hi_show))
             _cmd_vx = np.asarray(commands[:, 0], dtype=self._np_dtype)
             _act_vx = np.asarray(local_linvel[:, 0], dtype=self._np_dtype)
             _sig = float(self._curriculum.tracking_sigma_lin)
             _trk = np.exp(-np.square(_cmd_vx - _act_vx) / _sig)
-            # 每种地形的功率利用率：验证"策略是否因为某些地形罚得狠而整体保守"
-            _pw_ratio = np.asarray(info.get("wheel_power_ratio", np.zeros(self._num_envs)), dtype=np.float64).reshape(-1)
-            _pw_soft = float(getattr(self._cfg.reward_config, "wheel_power_soft_ratio", 0.95))
-            _pw_u = np.clip((_pw_ratio - _pw_soft) / max(1.0 - _pw_soft, 1e-6), 0.0, None)
-            _pw_pen = np.square(_pw_u)
             _parts = []
             for _t in sorted(set(_types.tolist())):
                 _m = _types == _t
+                _bias = (
+                    f"  离0≥{float(_vx_floor[_m].mean()):.2f}"
+                    if float(_t_frac[_m].mean()) > 0.0
+                    else ""
+                )
                 _parts.append(
                     f"{_t:16s} n={int(_m.sum()):4d}  等级{float(_lv[_m].mean()):.1f}/{int(_lv[_m].max())}"
                     f"  升{int((_d[_m] > 0).sum()):3d}降{int((_d[_m] < 0).sum()):3d}"
-                    f"  范围±{float(_eff_hi[_m].mean()):.2f}"
+                    f"  范围±{float(_eff_hi_show[_m].mean()):.2f}"
+                    f"{_bias}"
                     f"  命令{float(np.abs(_cmd_vx[_m]).mean()):.2f}"
                     f"  实跑{float(np.abs(_act_vx[_m]).mean()):.2f}"
                     f"  跟踪{float(_trk[_m].mean()) * 100:.0f}%"
-                    f"  功率比{float(_pw_ratio[_m].mean()):.2f}"
-                    f" 超阈{float((_pw_ratio[_m] > _pw_soft).mean()) * 100:.0f}%"
-                    f" 罚{float(_pw_pen[_m].mean()):.3f}"
                 )
             print("  [terrain] " + "  ".join(_parts))
         # ── Fudan-style jump stats：no state machine, show flight/vz/height ──
@@ -4432,17 +5122,50 @@ class BalanceInfantryJumpPowerEnv(BalanceInfantryBaseEnv):
         _leg_l = np.asarray(info.get("leg_l", np.zeros(self._num_envs)), dtype=self._np_dtype)
         _leg_r = np.asarray(info.get("leg_r", np.zeros(self._num_envs)), dtype=self._np_dtype)
         _l0 = 0.5 * (_leg_l + _leg_r)
-        _tuck_raw = np.exp(-(np.abs(_leg_l - 0.17) + np.abs(_leg_r - 0.17)) * 4.0)
+        _tuck_decay = float(getattr(self._cfg.reward_config, "leg_tuck_decay", 4.0))
+        _tuck_raw = np.exp(-(np.abs(_leg_l - 0.17) + np.abs(_leg_r - 0.17)) * _tuck_decay)
+        _tk = lambda l0: float(np.exp(-2.0 * abs(l0 - 0.17) * _tuck_decay))  # noqa: E731
         if np.any(_jp):
             _l0j = _l0[_jp]
             print(
                 f"  [tuck] J内 n={int(_jp.sum())}  L0: 均值={float(_l0j.mean()):.3f} 最小={float(_l0j.min()):.3f} 最大={float(_l0j.max()):.3f}"
                 f"  L0<0.20占比={float((_l0j < 0.20).mean()) * 100:.0f}%  L0<0.25占比={float((_l0j < 0.25).mean()) * 100:.0f}%"
                 f"  tuck_raw: 均值={float(_tuck_raw[_jp].mean()):.2f} 最大={float(_tuck_raw[_jp].max()):.2f}"
-                f"  (L0=0.17→1.00  L0=0.25→0.73  L0=0.37→0.45)"
+                f"  (decay={_tuck_decay:.0f}  L0=0.17→1.00  L0=0.25→{_tk(0.25):.2f}  L0=0.31→{_tk(0.31):.2f}  L0=0.37→{_tk(0.37):.2f})"
             )
         else:
             print("  [tuck] J内 n=0（此刻无跳跃中的 env）")
+
+        # ── 门控归属：leg_tuck 实际在哪些 env 上结算（与 _reward_leg_tuck 的 active 同式）──
+        # 上面 [tuck] 的统计口径是「窗口内全部 env」，不含门控；这里只统计真正拿到分的 env，
+        # 用来区分这笔分到底是"向上蹬"给的，还是"只是离地/下落"给的。
+        _tku_wif = np.asarray(info.get("was_in_flight", np.zeros(self._num_envs, dtype=bool)), dtype=bool)
+        _tku_bh = np.asarray(
+            info.get("base_height_above_ground", np.zeros(self._num_envs)), dtype=self._np_dtype
+        )
+        _tku_vz = np.asarray(world_linvel[:, 2], dtype=self._np_dtype)
+        _tku_rc = self._cfg.reward_config
+        _tku_reach_h = float(getattr(_tku_rc, "leg_tuck_reach_height", 0.30))
+        _tku_reach_vz = float(getattr(_tku_rc, "leg_tuck_reach_vz", 0.20))
+        _tku_rising = _tku_vz > _tku_reach_vz
+        _tku_tko = (_tku_bh > _tku_reach_h) & _tku_rising
+        _tku_act = _jp & (_tku_wif | _tku_tko) & _tku_rising
+        _tku_n = int(_tku_act.sum())
+        _tku_nj = int(_jp.sum())
+        if _tku_n > 0:
+            _tku_l0 = _l0[_tku_act]
+            _tku_vza = _tku_vz[_tku_act]
+            print(
+                f"  [tuck-gate] 结算 n={_tku_n}/{_tku_nj}"
+                f"  L0均值={float(_tku_l0.mean()):.3f}  L0<0.20占比={float((_tku_l0 < 0.20).mean()) * 100:.0f}%"
+                f"  vz均值={float(_tku_vza.mean()):+.2f}  vz<{_tku_reach_vz:.2f}占比={float((_tku_vza <= _tku_reach_vz).mean()) * 100:.0f}%"
+                f"  raw均值={float(_tuck_raw[_tku_act].mean()):.2f}"
+                f"  仅离地={int((_jp & _tku_wif & ~_tku_tko).sum())}"
+                f"  仅向上={int((_jp & ~_tku_wif & _tku_tko).sum())}"
+                f"  两者={int((_jp & _tku_wif & _tku_tko).sum())}"
+            )
+        else:
+            print("  [tuck-gate] 结算 n=0（此刻无 env 满足 leg_tuck 门控）")
 
 
 registry.register_env("BalanceInfantryJumpPower", BalanceInfantryJumpPowerEnv, sim_backend="motrix")

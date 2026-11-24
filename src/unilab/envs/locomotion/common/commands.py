@@ -8,6 +8,17 @@ import numpy as np
 from unilab.dtype_config import get_global_dtype
 from unilab.envs.common.rotation import np_wrap_to_pi, np_yaw_from_quat
 
+# 前向测距辅助（step_height_assist）区分的两类"前方地形抬高"。
+# 台阶是离散的立面（测距接近 0），坡道是连续的斜面（测距随坡度变化），
+# 同一个阈值的含义完全不同，所以阈值允许按类别单独配置。
+STEP_ASSIST_STAIR_TYPES: tuple[str, ...] = (
+    "pyramid_stairs",
+    "pyramid_stairs_inv",
+    "box_pyramid_stairs",
+    "box_pyramid_stairs_inv",
+)
+STEP_ASSIST_SLOPE_TYPES: tuple[str, ...] = ("hf_pyramid_slope", "hf_pyramid_slope_inv")
+
 
 @dataclass
 class Commands:
@@ -21,13 +32,24 @@ class Commands:
     initial_yaw_range: float = 1.0
     cmd_curriculum_enabled: bool = True
     jump_curriculum_enabled: bool = True
+    # 跳跃总开关。False = 永不发出 cmd_jump（resample / auto_jump 两条路径都关掉），
+    # 所有以 cmd_jump>0.5 或 jump_in_progress 为门控的奖励自动恒为 0。
+    # 注意它和 jump_curriculum_enabled 不是一回事：后者只决定"要不要等跳跃课程解锁"，
+    # 取 False 反而意味着"不用等，一直允许跳"。
+    jump_enabled: bool = True
     auto_jump_threshold: float = 0.0   # 测距触发自动跳跃阈值 (m)，>0 启用
     auto_jump_hold_time: float = 0.4   # 自动跳跃触发后 cmd_jump 保持时长 (s)
     auto_jump_cooldown: float = 1.0    # 两次自动跳跃触发的最小间隔 (s)
-    step_height_assist_threshold: float = 0.0  # 台阶辅助：前向测距 < 该值(m) 视为台阶障碍；0 = 关闭
+    step_height_assist_threshold: float = 0.0  # 前向测距 < 该值(m) 视为前方地形抬高。台阶用它，也是总开关（0 = 全关）
+    step_height_assist_threshold_slope: float | None = None  # 坡道专用阈值 (m)；None = 沿用上面，0 = 只关坡道
     step_height_assist_bias: float = 0.10      # 检测到台阶后 height_cmd 的抬升量 (m)
     step_height_assist_hold_time: float = 1.5  # 抬升保持时长 (s)，到期自动恢复原命令
     step_height_assist_rate: float = 0.4       # height_cmd 逼近目标的速率上限 (m/s)，防一步跳变
+    # 台阶/上坡辅助生效的地形类型。默认台阶 + 坡道（两者都是"前方地形抬高"）；
+    # 碎石陡凸起可自行加 "random_rough"，但会随每个凸起反复抬升，需配合调大阈值。
+    step_height_assist_terrain_types: list[str] = field(
+        default_factory=lambda: list(STEP_ASSIST_STAIR_TYPES) + list(STEP_ASSIST_SLOPE_TYPES)
+    )
     cmd_curriculum_sustain_threshold: int = 4
     cmd_curriculum_sustain_threshold_bad: int = 4
     cmd_curriculum_eval_steps: int = 2000
@@ -39,6 +61,22 @@ class Commands:
     会把速度范围一路推高，与策略真实可达速度脱钩。>0 时这类 episode 不参与
     升/降速，只把连续计数清零。
     """
+    cmd_curriculum_mode: str = "expand"
+    """速度课程方向。两种模式都从 ``initial_vel_range`` / ``initial_yaw_range`` 起步。
+
+    ``expand``（默认）：成功按 ``high*0.2`` 等比放宽、失败等比收窄 —— "会了才给"，
+    大速度要等课程一路解锁。
+
+    ``reclaim``：对齐复旦 ``legged_robot.update_command_curriculum`` —— 失败时每侧收窄固定
+    ``cmd_curriculum_demote_step``（最窄收到 ±1.0），成功时每侧放宽固定
+    ``cmd_curriculum_promote_step``（最宽回 ``vel_limit``）。宽度由"能扛住多快"决定而不是
+    由"多久没崩"决定，失败会立刻把该 env 的命令区间拉回可完成的水平。
+    yaw 范围随 vx 从起点到 ``vel_limit`` 的进度线性插值到 ``vel_limit`` 的 yaw 上限。
+    """
+    cmd_curriculum_promote_step: float = 0.05
+    """``reclaim`` 模式下每次成功晋级放宽的幅度 (m/s)，复旦取 0.05。"""
+    cmd_curriculum_demote_step: float = 0.25
+    """``reclaim`` 模式下每次失败收窄的幅度 (m/s)，复旦取 0.25。"""
     # ── 指令分块：按 env 划分 normal / dash / spin 三种采样区间 ──
     # dash_rel_envs + spin_rel_envs 之和应 < 1；剩余比例走 normal。
     # 三者互斥分配，所以同一策略里样本配比可控，不再靠"大 yaw 顺手把 vx 清零"实现自转。
@@ -47,8 +85,9 @@ class Commands:
     """normal 分块的 |yaw| 上限（rad/s），与课程 yaw 范围取较小值。
     『|yaw|>3 → cmd_vx 清零』的老规则已移除，normal 的 vx/yaw 独立采样、互不影响。"""
     dash_rel_envs: float = 0.0
-    """dash 分块占比（0 = 关闭）。dash 的 vx 直接从 dash_lin_vel_ranges 采样，
-    不经过速度课程范围，因此不受"课程还没升上去"的限制。"""
+    """dash 分块占比（0 = 关闭）。dash 的采样区间由 ``dash_range_mode`` 决定：
+    ``slice``/``density`` 从该 env 的课程上界等比切出（仍受课程限制），只有
+    ``absolute`` 直接读 ``dash_lin_vel_ranges``、绕过课程。"""
     dash_start_steps: int = 0
     """dash 分块生效的 env step（0 = 立即；每 iter = num_steps_per_env 步）。"""
     dash_yaw_ranges: list[list[float]] = field(

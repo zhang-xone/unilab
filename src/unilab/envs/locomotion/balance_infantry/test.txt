@@ -6,9 +6,9 @@ sudo chmod 440 /etc/sudoers.d/shutdown-nopasswd
 
 PYTHONUNBUFFERED=1 uv run train \
   --algo ppo_sequence \
-  --task balance_infantry_jump_fudan_flat \
+  --task balance_infantry_joystick_flat\
   --sim mujoco \
-  algo.max_iterations=10000 \
+  algo.max_iterations=50000 \
   algo.num_steps_per_env=48 \
   training.no_play=true \
   training.logger=tensorboard
@@ -29,7 +29,7 @@ PYTHONUNBUFFERED=1 uv run train \
   --algo ppo_sequence \
   --task  balance_infantry_jump_fudan_flat \
   --sim mujoco \
-  algo.load_run="2026-11-07_15-57-59_mujoco" \
+  algo.load_run=2026-11-21_00-29-43_mujoco\
   algo.checkpoint=-1 \
   algo.max_iterations=8000 \
   algo.num_steps_per_env=48 \
@@ -40,7 +40,7 @@ PYTHONUNBUFFERED=1 uv run train \
 
 uv run scripts/play_interactive.py \
   --algo ppo_sequence \
-  --task balance_infantry_jump_fudan_flat \
+  --task balance_infantry_joystick_flat \
   --sim mujoco \
   algo.load_run=-1\
   algo.checkpoint=-1 \
@@ -54,13 +54,13 @@ uv run scripts/play_interactive.py \
   interactive.speed=1.0
 
   uv run --no-sync scripts/play_viser.py --algo ppo_sequence \
-  task=balance_infantry_jump_fudan_flat/mujoco \
+  task=balance_infantry_joystick_flat/mujoco \
   viser.max_envs=1 viser.port=8080 \
   algo.load_run=-1 \
   algo.checkpoint=-1 \
   interactive.action_mode=policy \
   +env.max_episode_seconds=999999 \
-  env.debug_enabled=false \
+  env.debug_enabled=false 
 
  uv run eval --algo ppo_sequence --task balance_infantry_joystick_flat --sim mujoco --load-run 2026-10-11_19-41-20_mujoco\
   --render-mode record

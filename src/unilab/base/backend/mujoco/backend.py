@@ -773,6 +773,9 @@ class MuJoCoBackend(SimBackend):
     def get_actuator_ctrl_range(self) -> np.ndarray:
         return np.array(self._model.actuator_ctrlrange, dtype=self._np_dtype)
 
+    def get_actuator_force_range(self) -> np.ndarray:
+        return np.array(self._model.actuator_forcerange, dtype=self._np_dtype)
+
     def get_keyframe_qpos(self, name: str) -> np.ndarray:
         key_id = mujoco.mj_name2id(self._model, mujoco.mjtObj.mjOBJ_KEY, name)
         if key_id < 0:
