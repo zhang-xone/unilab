@@ -246,22 +246,16 @@ play_profile:
       curriculum_initial_scale: 1.0
     reward_config:
       wheel_power_cmd_random: false
-      wheel_power_limit: 200.0
+      wheel_power_limit: 80.0
       wheel_power_cmd_resample_s: 0.0
 reward:
-  fudan_exact_rewards: false
   # 力矩软壁垒起点：|τ−bias|/half 超过这个比例后二次增长（满限幅时每关节贡献 1.0）。
   # 0.95 = 留 5% 余量（腿 half=40 → 38 N·m 起罚
   torque_limit_start: 0.95
   # 只罚四条腿：轮子的电气约束归功率投影（超 P_max 直接削力矩），机械夹紧归 ±4 N·m，
   # 再叠一条软壁垒等于对同一个限幅罚两次；而且跑起来功率早就把轮到力矩压到 1–2 N·m。
   torque_limit_soft_legs_only: true
-  # ── 奖励归约（dispatch 层，作用于全部项，与功率模型无关）──
-  # 复旦台阶任务 clip_single_reward = 1（jump/ 那套才是 2.5）。本环境与之等价：
-  # 先把 raw*scale 裁到 ±clip_range，再整体乘 ctrl_dt 后求和。
   clip_range: 1.5
-  # 逐项放开裁剪，优先于 clip_range。.inf = 不裁；0 或负值不算有效覆盖，会回落全局裁剪。
-  # 台阶两项是稀疏事件（每次进入只给一步），被 1.5 裁住后 scale 调到多大都还是 1.5。
   clip_ranges:
     stair_climb_success: .inf
     stair_climb_retreat: .inf
@@ -292,8 +286,8 @@ reward:
     # ── 复旦台阶任务没有的其它项：显式置 0（保留 key 便于回退）──
     stair_leg_tuck: 1.0
     # 台阶攀爬事件：后扫描点抬到前点初值 = 成功；前点退回后点初值 = 退开（负 scale 即惩罚）
-    stair_climb_success: 3.0
-    stair_climb_retreat: -1.0
+    stair_climb_success: 30.0
+    stair_climb_retreat: -15.0
     tilt_precise: 0.0
     tracking_yaw: 0.0
     tracking_ang_vel_precise: 0.0
