@@ -7,9 +7,9 @@ cd /home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_in
 BALANCE_DIR=/home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_infantry
 cd "$BALANCE_DIR" || exit 1
 
-TASK=BalanceInfantryJoystickFlat
-RUN_NAME=2026-11-23_12-22-26_mujoco
-CKPT=model_5000
+TASK=BalanceInfantryJumpvf 
+RUN_NAME=2026-11-27_23-41-32_mujoco
+CKPT=model_17000
 RUN_DIR=/home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/$TASK/$RUN_NAME
 
 # 1) 同步参数 → 2) 量化/校准/导出 → 3) 测试 (同一条链，参数不会串 run)
@@ -25,7 +25,7 @@ uv run python quantize/test_quantized.py \
 uv run python quantize/sync_trained_params.py \
   --run "$RUN_DIR" --checkpoint "$CKPT.pt" --check
 
-BalanceInfantryJumpvf BalanceInfantryJoystickFlat
+BalanceInfantryJumpFudanFlat BalanceInfantryJoystickFlat
 # ═══════════════════════════════════════════════════════════════
 # float32 → ONNX 直接导出
 # ═══════════════════════════════════════════════════════════════
@@ -74,3 +74,9 @@ uv run python quantize/test_quantized.py --model quantize/2026-10-20_17-31-15_mu
 # ═══════════════════════════════════════════════════════════════
 cd /home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_infantry
 uv run python test/test_gyro.py
+
+cd /home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_infantry
+JOY=$(realpath ../../../../../logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-11-23_12-22-26_mujoco/model_5000.pt)
+JMP=$(realpath ../../../../../logs/rsl_rl_sequence/BalanceInfantryJumpvf/2026-11-27_23-41-32_mujoco/model_17000.pt)
+cd src/unilab/envs/locomotion/balance_infantry
+uv run python quantize/test_quantized_mix.py --model "$JOY" --jump_model "$JMP" --scene step
