@@ -1,0 +1,392 @@
+# @package _global_
+training:
+  task_name: BalanceInfantryJoystickPower
+  sim_backend: mujoco
+  play_steps: 1000
+  play_env_num: 16
+  render_spacing: 0.0
+  cam_tracking: true
+  cam_tracking_env_idx: 0
+  cam_tracking_extra_envs: 3
+interactive:
+  action_mode: policy
+  policy_obs_mode: auto
+  camera_follow_body: true
+  use_env_visual_model: false
+algo:
+  num_envs: 2048
+  num_steps_per_env: 48
+  max_iterations: 6000
+  obs_history_length: 5
+  empirical_normalization: true
+  policy:
+    init_noise_std: 1.5
+    num_encoder_obs: 155
+    latent_dim: 3
+    encoder_hidden_dims: [128, 64]
+    actor_hidden_dims: [128, 64 ,32]
+    critic_hidden_dims: [256, 128, 64]
+    activation: elu
+    orthogonal_init: true
+    obs_normalization: true
+    use_real_vel: false
+  algorithm:
+    learning_rate: 10.0e-4
+    extra_learning_rate: 4.0e-4
+    encoder_grad_norm: 0.1
+    entropy_coef: 10.0e-3             # 10e-3 把动作 std 顶在 0.7 上方（实测 last=0.73）
+    entropy_coef_end: 10.0e-3
+    entropy_anneal_start: 2000
+    entropy_anneal_iters: 5000
+    schedule: "adaptive"
+    desired_kl: 0.005
+env:
+  obs_vel: false
+  obs_manual_norm: false
+  scene:
+    #model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc.xml
+    #model_file: src/unilab/assets/robots/balance_infantry/scene_crawl_slope.xml
+    #model_file: src/unilab/assets/robots/balance_infantry/scene_flat_slope.xml
+    #model_file: src/unilab/assets/robots/balance_infantry/balance_infantry.xml
+    #model_file: src/unilab/assets/robots/balance_infantry/scene_flat.xml
+    #model_file: src/unilab/assets/robots/balance_infantry/scene_step.xml    # 固定台阶地形: 三级直台阶 5/20/42cm + 环形台阶; 用它时须关 terrain_scan
+    # model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027.xml
+    # # 渲染专用场景(191 个 geom)。不设则 viewer 用 model_file 渲染 5.7 万 geom，播放会卡。
+    # visual_model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027_visual.xml
+    # #注意：model_file 与 terrain 互斥，启用 model_file 时 terrain 必须保持 ~
+    # #（否则触发地形物化 → 临时 XML → 绕过 scene_rmuc2027.mjb → 从 XML 重编 57k geom，约 14 分钟且当前会报错）
+    terrain:
+      generator:
+        curriculum: true
+        size: [8.0, 8.0]
+        num_rows: 10
+        num_cols: 4
+        border_width: 1.0
+        add_lights: true
+        horizontal_scale: 0.1
+        selected_terrain_types: ["random_rough","flat","box_pyramid_stairs_inv","hf_pyramid_slope"]#
+      hfield_name: terrain_hfield
+      geom_name: floor
+    # terrain: ~
+    # fragment_files: []
+  terrain_scan:
+    enabled: true
+    geom_name: floor
+    measured_points_x: [-0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3]
+    measured_points_y: [-0.1, 0.0, 0.1]
+  terrain_curriculum:
+    enabled: true
+    init_level: 5
+    randomize_init_level: true
+    randomize_init_level_after: 000
+    promote_frac: 0.25
+    demote_frac: 0.1
+    spawn_height_margin: 0.05
+    curriculum_mode: "hybrid"
+    tracking_reward_demote_threshold: 0.4   # 对齐复旦 legged_robot.py:870 的 0.4（原默认 0.3 比复旦更严）
+    cycle_top_frac: 0.0                     # 对齐复旦：顶部溢出重采样回 [0,9] 全区；默认 0.5 只回 [5,9) 会锁死在顶段
+    type_curriculum_enabled: false
+    type_curriculum_switch_interval: 200
+  debug_enabled: true
+  debug_every_n_steps: 600   # 调试打印间隔（控制步）；num_steps_per_env=24 → 2400 步 ≈ 100 iter
+  sim_dt: 0.005
+  ctrl_dt: 0.01
+  sensor:
+    gyro: gyro
+    accel: accel
+    local_linvel: local_linvel
+    upvector: upvector
+    base_height_rangefinder: base_height_rangefinder
+  commands:
+    vel_limit:
+      - [-2.5, 0, -8.0]
+      - [2.5, 0, 8.0]
+    cmd_curriculum_enabled: true
+    # expand：从 initial_vel_range 起步，成功按 high*0.2 等比放宽、失败同比收窄。
+    # reclaim：复旦式回收（失败固定收窄 0.25、成功放宽 0.05 到 vel_limit 封顶）——
+    #          实测 demote/promote=5:1 的棘轮会一路塌到地板 ±1.0，暂不启用。
+    cmd_curriculum_mode: "expand"
+    cmd_curriculum_promote_step: 0.05   # 仅 reclaim 生效
+    cmd_curriculum_demote_step: 0.25    # 仅 reclaim 生效
+    jump_curriculum_enabled: false         # 是否开启跳跃 curriculum（独立于 cmd_curriculum_enabled）
+    initial_vel_range: [-2.0, 2.0]  # 课程起步范围（expand / reclaim 都从这里开始）
+    initial_yaw_range: 2.0           # 课程起步 yaw；expand 下随晋级等比扩大到 vel_limit 的 yaw 上限
+    height_limit:
+      - 0.18
+      - 0.39
+    resampling_time: 6.0
+    rel_standing_envs: 0.0   # 站着不动
+    # 台阶地形：把 |vx| 抬离 0（速度太小冲不上台阶）。比例是相对该 env 当前课程
+    # 速度上限的：|vx| ≥ frac × max(|课程下界|, |课程上界|)，符号沿用采样值。
+    # 0 = 关闭。spin 分块（就地对转）不受影响。
+    stair_min_abs_vx_frac: 0.5
+    # 台阶地形的命令边界：只加向前下界，上界跟随课程；转向放满 ±π。
+    # 实际区间 = [max(课程下界, stair_min_vx), 课程上界]。
+    stair_min_vx: 0.0                # 台阶 vx 硬下界 (m/s)，不允许后退/原地磨蹭
+    stair_yaw_limit: 0.5      # 台阶 |yaw| 范围 (rad/s) = π/6 ≈ 30°/s，配合正向 vx 才能直线冲台阶
+    cmd_curriculum_sustain_threshold: 1  # 连续通过次数（与 joystick 对齐）
+    cmd_curriculum_sustain_threshold_bad: 1  # 连续失败次数才降速（与 joystick 对齐）
+    cmd_curriculum_min_cmd_speed: 0.5  # episode 平均 |cmd_vx| 超过此值才参与课程判定（与 joystick 对齐）
+    # ── 指令分块：同一策略内按 env 分配 normal / dash / spin ──
+    cmd_buckets_enabled: true
+    normal_yaw_limit: 5            # normal |yaw| 上限（课程 yaw 范围更小时跟随课程）
+    dash_rel_envs: 0.3               # 30% 非站立 env 专跑高速
+    dash_start_steps: 48000          # =2000 iter（24 steps/iter，即 runner.num_steps_per_env）后才开启 dash
+    dash_lin_vel_ranges: [[1.8, 2.8], [-2.8, -1.8]]   # absolute 模式用；density 模式不看这个
+    dash_range_mode: slice           # slice = 课程上段矩形（形状同绝对区间，随课程等比伸缩）
+    dash_slice_low_frac: 0.642857    # 0.642857 = 1.8/2.8，满量程时下界正好 1.8
+    # dash_power: 3.0                # 仅 dash_range_mode: density 时使用
+    dash_yaw_ranges: [[-3.14159, 3.14159]]   # dash 允许同时转向：±π
+    spin_rel_envs: 0.2                # 20% 就地旋转（vx=0，yaw 3.5~7.5，随课程 clip）
+    step_height_assist_threshold: 0.80  # 台阶阈值 (m)，也是总开关：0 = 前向辅助全关
+    # 坡道阈值单独配（省略/None = 沿用台阶值；0 = 只关坡道）。
+    # 射线在 base 前方 0.30 m 水平打出，坡道上命中距离 d = h_base/slope ≈ 2.764/level
+    # （slope = level/9 × 0.7，h_base≈0.215 m）：level 4→0.69，5→0.55，6→0.46，7→0.40。
+    # 旧值 0.80 从 level≈3.5 起就长期命中，坡道辅助实际是常开的。
+    # 0 = 坡道不参与辅助（台阶仍按上面 0.80 工作）；只想抬陡坡用 0.47（约 level≥6）。
+    step_height_assist_threshold_slope: 0.80
+    step_height_assist_bias: 0.10       # 检测到前方地形抬高时 height_cmd 的抬升量 m
+    step_height_assist_hold_time: 1.5   # 抬升保持时长 s（到期自动回到原命令）
+    step_height_assist_rate: 0.40       # 高度目标逼近速率上限 m/s（0.4 → 10 cm 用 0.25 s）
+  control_config:
+    wheel_kd: [0.10, 0.10]
+    clip_actions: 100.0
+    action_delay_range: [1, 4]       # FIFO 随机延迟子步数（sim_dt 每步）
+    obs_delay_range: [0, 4]         # 观测延迟（默认跟随 action_delay_range）
+    leg_kp: [30, 30, 30, 30]
+    leg_kd: [1.5, 1.5, 1.5, 1.5]
+    action_scale_joint: 0.5
+    action_scale_wheel: 10.0
+    vmc:
+      L1: 0.215
+      L2: 0.254
+      L3: 0.254
+      L4: 0.215
+      L5: 0.0
+      feedforward_force: 00.0
+      ff_anneal_target: 00.0
+    action_smoothing: 1.0            # 1.0=无滤波
+  noise_config:
+    level: 1.0
+    scale_joint_angle: 0.025
+    scale_joint_vel: 1.0
+    scale_gyro: 0.25
+    scale_gravity: 0.05
+    scale_vmc_phi0: 0.02
+    scale_vmc_L0: 0.015
+  domain_rand:
+    randomize_base_mass: true
+    added_mass_range: [-4.0, 2.0]
+    randomize_body_mass: true
+    body_mass_multiplier_range: [0.9, 1.1]
+    random_com: true
+    com_offset_x: [-0.04, 0.04]
+    com_offset_y: [-0.03, 0.03]
+    com_offset_z: [-0.03, 0.03]
+    randomize_ground_friction: true
+    ground_friction_multiplier_range: [0.4, 2.0]
+    randomize_wheel_ground_friction: true
+    wheel_ground_friction_range: [0.4, 2.0]
+    randomize_geom_solref: true
+    geom_solref_timeconst_range: [0.02, 0.04]
+    geom_solref_dampratio_range: [0.5, 0.9]
+    randomize_vmc_ff: true
+    vmc_ff_multiplier_range: [0.95, 1.05]
+    randomize_wheel_kd: true
+    wheel_kd_multiplier_range: [0.8, 1.1]
+    randomize_kp: true
+    randomize_kd: true
+    kp_multiplier_range: [0.8, 1.1]
+    kd_multiplier_range: [0.8, 1.1]
+    randomize_motor_torque: true
+    torque_scale_range: [0.9, 1.1]
+    actuator_noise: false
+    actuator_noise_std_range: [0.0, 0.0]
+    randomize_inertia: true
+    inertia_multiplier_range: [0.8, 1.2]
+    randomize_dof_armature: true
+    dof_armature_multiplier_range: [0.9, 1.2]
+    randomize_joint_friction: true
+    damping_multiplier_range: [0.4, 1.5]
+    # 腿关节干摩擦: 台架直接实测 ≈2.0 N·m, XML base 取 2.0 (旧值 3.0 是按录波间接算的
+    # "等效"值, 把齿隙/连杆柔度/CAN 延时都折进了库仑项, 偏大)。
+    # 当前 [0.6, 1.4] -> 1.2~2.8 N·m, 均值 2.0; 其中 0.6 是给模型误差留的下界。
+    # 本乘子与 damping_multiplier_range 一起作用于全部 14 个 dof(腿/轮/被动), 不分组。
+    frictionloss_multiplier_range: [0.125, 0.5]
+    randomize_default_dof_pos: true
+    randomize_default_dof_pos_range: [-0.05, 0.05]
+    push_robots: true
+    push_interval_initial: 1000
+    push_interval_final: 700
+    max_force: [50.0, 50.0, 25.0]
+    leg_max_force: [ 50.0, 50.0, 15.0]
+    push_body_name: "base_link"
+    # ---- 课程学习：从 step=warmup 开始从 initial_scale 增长到 full_steps 时达到 1.0 ----
+    curriculum_enabled: true
+    curriculum_warmup_steps: 0000        # 前 4800 步用最小扰动，50个Learning iteration
+    curriculum_full_steps: 19200          # 2400步每100个Learning iteration）800 Learning iteration达到最大
+    curriculum_initial_scale: 0.0         # 初始扰动强度：只有 5% 的最大力
+    curriculum_shape: "smooth"             # linear / smooth / quadratic
+# play 模式固定地形行数（训练用 10 级，play 用 5 级），只覆盖 play_only 那一份 env cfg。
+play_profile:
+  enabled: true
+  env:
+    scene:
+      #terrain: ~
+      terrain:
+        generator:
+          num_rows: 5
+    terrain_curriculum:
+      enabled: true                  
+      init_level: 5                
+      randomize_init_level: false
+      tracking_reward_demote_threshold: -1.0   # 跟踪 < -1 不可能 → 永不降级
+    domain_rand:
+      # play 用训练末态的扰动强度：initial=1 → scale 恒为 1（scale = 1 + 0*progress）
+      curriculum_initial_scale: 1.0
+    reward_config:
+      wheel_power_cmd_random: false
+      wheel_power_limit: 120.0
+      wheel_power_cmd_resample_s: 0.0
+reward:
+  fudan_exact_rewards: false
+  # 力矩软壁垒起点：|τ−bias|/half 超过这个比例后二次增长（满限幅时每关节贡献 1.0）。
+  # 0.95 = 留 5% 余量（腿 half=40 → 38 N·m 起罚
+  torque_limit_start: 0.95
+  # 只罚四条腿：轮子的电气约束归功率投影（超 P_max 直接削力矩），机械夹紧归 ±4 N·m，
+  # 再叠一条软壁垒等于对同一个限幅罚两次；而且跑起来功率早就把轮到力矩压到 1–2 N·m。
+  torque_limit_soft_legs_only: true
+  scales:
+    tracking_lin_vel: 1.5
+    tracking_lin_vel_enhance: 2.0
+    tracking_ang_vel: 1.0
+    base_height: -1.0
+    base_height_enhance: 0.0
+    base_height_precise: 1.0
+    nominal_state: -1.0
+    lin_vel_z: -0.1
+    ang_vel_xy: -0.05
+    orientation: -25.0
+    dof_vel: -2.5e-5
+    dof_acc: -1.0e-7
+    torques: -1.0e-4
+    # 力矩软壁垒：越接近限幅罚越大。针对实机"电机容易打到限幅 + 电池欠压"，
+    # 与 torques(Στ²) 不同，它只惩罚接近限幅的部分，逐关节归一化（轮子不会被腿掩盖）。
+    torque_limit_soft: -1.0
+    action_rate: -0.015
+    action_smooth: -0.01
+    # 复旦台阶配置里 penalize_contacts_on = []（空表），_reward_collision 恒返回 0；
+    # 本环境 collision 固定统计 penalised 刚体，故用 0 权重等效复刻。
+    collision: 0.0
+    dof_pos_limits: 0.0
+
+    # ── 复旦台阶任务没有的其它项：显式置 0（保留 key 便于回退）──
+    stair_leg_tuck: 1.0
+    # 台阶攀爬事件：后扫描点抬到前点初值 = 成功；前点退回后点初值 = 退开（负 scale 即惩罚）
+    stair_climb_success: 3.0
+    stair_climb_retreat: -1.0
+    tilt_precise: 0.0
+    tracking_yaw: 0.0
+    tracking_ang_vel_precise: 0.0
+    tracking_ang_vel_quad: 0.0
+    tracking_lin_vel_precise: 0.0
+    tracking_lin_vel_quad: 0.0
+    swing_symmetry: 0.0
+    swing_vertical: 0.0
+    swing_vel: 0.0
+    leg_len_symmetry: 0.0
+    leg_length_rate: 0.0
+    body_corner_clearance: 0.0
+    wheel_slip: 0.0
+    # 轮子功率超限：P̂/P_max 超 soft_ratio 后二次增长。投影会兜底削力矩，
+    # 这一项罚的是"需求超限"本身（否则策略永远开满轮子让投影去兜底）。
+    wheel_power_limit: -0.1
+    vertex_penalty: 0.0
+    wheel_contact: 0.0
+    stand: 0.0
+    spin_drift: 0.0
+
+  # ── 轮子功率模型（SI：τ[N·m]、ω[rad/s]、P[W]）──
+  # 对齐实机 reference/power.c：P_i = c_m·τ·ω + c_cu·τ² + c_ω·ω² + c0（单轮，负功率置 0）
+  # 全部由 power.c 的常量按减速比 15.764 换算（1 rad/s = 150.535 转子 rpm，
+  # 1/to_tor = 3340.013 mA/(N·m)）：
+  #   c_m  = Ct/to_tor × 150.535 = 1.228   （含传动损耗 η≈0.81）
+  #   c_cu = k2/to_tor² = 1.372            （铜损，反推 R≈0.082Ω，与 M3508 吻合）
+  #   c_ω  = k1 × 150.535² = 3.2926e-3     （铁损/风阻）
+  #   c0   = k3 = 1.45                     （空载/电调）
+  wheel_power_mech_scale: 1.228
+  wheel_power_cu: 1.372
+  wheel_power_omega2: 3.2926e-3
+  wheel_power_const: 1.45
+  wheel_power_limit: 80.0        # 两轮合计上限 W（实机 max_power_limit=75）
+  wheel_power_soft_ratio: 0.95   # 超 95% 开始罚，到 100% 罚满 1.0
+  wheel_power_ref: 100.0         # 观测归一化分母（固定常数，不随 limit 变）
+  wheel_power_cmd_random: true   # 在 [min,max] 采样 P_max 作为功率命令
+  wheel_power_limit_min: 80.0
+  wheel_power_limit_max: 200.0
+  # 时变预算：回合内每 1.0 s 逐 env 重采一次 P_max（0 = 只在本 episode 采样一次，回合内恒定）。
+  # 预算变了策略必须重排动作（降速 / 让出差速 / 放弃加速），而不是只适应一个常值。
+  # 周期不能太短：< 0.2 s 就退化成追不上的噪声；1.0 s 在 6 s 的 episode 里约 6 次变化。
+  wheel_power_cmd_resample_s: 1.0
+  # ── 超限投影：超 P_max 时按 A·k²+B·k+C=P_max 解 k，把两轮力矩等比缩回 ──
+  wheel_power_projection_enabled: true
+  wheel_power_projection_min_k: 0.05   # k 下限，避免解到 0 彻底失力
+  wheel_power_projection_legs: false   # 实机只限底盘电机，腿不缩
+
+  # 复旦台阶任务 clip_single_reward = 1（jump/ 那套才是 2.5）。
+  # 本环境 dispatch 与复旦等价：都裁剪 raw*scale 到 ±clip，再整体乘 ctrl_dt。
+  clip_range: 1.5
+
+  powerless_curriculum_threshold: 0.25 # curriculum progress 超此值启用无力期
+  powerless_probability: 0.15          # 无力期概率（从 0.2 降到 0.1）
+  powerless_duration: 1.5             # 无力时长 秒（从 1.0 降到 0.5）
+  powerless_feedforward_force: 60.0  # 无力期固定蹬腿前馈 N/腿（体重 180N/2腿=90N 才刚撑住；>1.0 倍才蹬得出；0=关）
+  # 原地旋转（spin 分块）的漂移惩罚见 scales.spin_drift；stand 不再对 spin 特判。
+  # ── 精确奖励参数 ──
+  tilt_precise_sigma: 0.07          # 4°=0.07rad，tilt=4°时奖励=exp(-1)=0.37
+  # ── stair_leg_tuck 台阶地形专用收腿（独立新项，不并入 leg_tuck）──
+  # 门控 = 台阶地形 & (后扫描点离地 − 前扫描点离地) > 阈值，即前方地形高出一级台阶。
+  # 只看几何，不看跳跃状态。权重在 reward.scales 里，当前未启用。
+  stair_leg_tuck_min_step: 0.06    # 前/后扫描点地形高差阈值 (m)
+  # 形状（两腿取平均）：单段线性，soft_start 以上给 0，target 处给满。
+  stair_leg_tuck_target: 0.17      # 目标腿长 (m)，此长度给满分
+  stair_leg_tuck_soft_start: 0.38  # 腿长高于此值不给分 (m)，实测最长腿长 0.361
+  # ── 台阶攀爬事件（stair_climb_success / stair_climb_retreat）──
+  # 进入：台阶地形 & (back − front) > min_diff，冻结 front0/back0/base_z0（**不看命令**）
+  # 成功：back <= front0 + tol 且 base_z 抬升 >= rise_frac×(back0−front0)，保持 hold_s
+  # 退开：front >= back0 − tol，保持 hold_s
+  # 超时：timeout_s → 终止 episode（不许在台阶前磨蹭）
+  # 用冻结初值而不是当前值：否则「退开」时前后点也会等高，会被误判成成功。
+  stair_climb_min_diff: 0.08       # 进入门限：back − front > 此值 (m)
+  stair_climb_tol: 0.02            # 高度比较容差 (m)
+  stair_climb_hold_s: 0.20         # 事件需连续保持 (s)
+  stair_climb_timeout_s: 4.0       # 超时 (s) → 终止
+  stair_climb_rise_frac: 0.30      # 成功需 base_z 抬升 ≥ frac × 初始高差
+  stair_climb_cooldown_s: 1.0      # 事件后冷却 (s)
+  stair_climb_terminate_on_timeout: true
+  tracking_sigma: 0.25
+  tracking_quad_range: 1.0        # tracking_lin_vel_quad 的容差边界 (m/s)：|e|<1.0 给正分
+  tracking_sigma_dynamic: false   # 复旦是固定 σ（exp(-err²/σ)），不随 cmd 放大
+  tracking_sigma_lin: 0.25
+  tracking_sigma_ang: 0.25
+  tracking_sigma_yaw: 0.25
+  base_height_sigma: 0.12         # σ：err=10cm 拿 37%
+  leg_length_sigma: 0.12          # σ：腿长误差2cm拿 37%
+  body_corner_clearance_threshold: 0.06  # 角点离地 < 此值（m）开始惩罚
+  stand_cmd_linvel_threshold: 0.10
+  stand_cmd_angvel_threshold: 0.10
+  stand_tilt_threshold: 0.192  # ≈11°
+  # 站立惩罚四项权重(水平速度/角速度/垂直速度/轮速)已标定后硬编码在 joystick._STAND_*_W，不再走 yaml。
+  # ── 终止条件 ──
+  tilt_limit_tight: 1.0
+  swing_angle_limit: 1.0
+  min_height_tight: 0.10
+  # 课程完成后的终止收敛：生效后只剩 tilt（翻车）终止 + 地形出界，
+  # vertex_touch / swing / min_height 三种姿态终止关闭（命中仍计数，仅不再终止）。
+  # from_step 是控制步（每 iter = num_steps_per_env=48 步）：48000≈1000 iter，96000≈2000 iter，0=立即。
+  term_loosen_enabled: true
+  term_loosen_from_step: 10800
+  air_spawn_max_height: 0.5    # 空中出生最大高度（m），随 curriculum 从 0 渐进
+  # 空中出生比例上限（实际概率 = 该值 × curriculum scale）：
+  # 课程结束后 40% 空中 + 60% 地面；设 1.0 恢复"全部空中出生"的历史行为。
+  air_spawn_probability: 0.2
