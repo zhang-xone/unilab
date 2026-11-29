@@ -108,7 +108,7 @@ _KEY_RIGHT, _KEY_LEFT, _KEY_DOWN, _KEY_UP = 262, 263, 264, 265
 _PLAY_JUMP_HOLD_STEPS = 40
 # 是否用"落地"提前结束 cmd_jump。
 # False = 落地不清零，只靠上面的计时器（H 按下后固定保持 0.4 s 再自动清零）。
-_PLAY_JUMP_CLEAR_ON_LANDING = False
+_PLAY_JUMP_CLEAR_ON_LANDING = False  # 训练侧 cmd_jump 恒 1，落地清零无效（保留开关）
 # 自动跳跃（J 键开关）：读模型里已有的前向测距传感器 base_height_rangefinder
 # （site 在 base 前方 _PLAY_FWD_SITE_OFFSET、zaxis=+x），测距小于阈值时发 cmd_jump=1。
 # 语义与 src/unilab/envs/locomotion/balance_infantry/quantize/test_quantized.py 一致。

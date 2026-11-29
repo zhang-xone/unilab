@@ -31,6 +31,8 @@ from unilab.envs.locomotion.balance_infantry.joystick_vmc import (
     BalanceInfantryJoystickVMCEnv,
     build_balance_backend_reset_randomization,
 )
+from unilab.envs.locomotion.balance_infantry.jump_power import BalanceInfantryJumpPowerEnv
+from unilab.envs.locomotion.balance_infantry.jumpvf import BalanceInfantryJumpEnv
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -56,8 +58,8 @@ def _vmc_cfg(**overrides: Any) -> VMCConfig:
     return VMCConfig(**base)
 
 
-def _fake_env(vmc: VMCConfig, num_envs: int = 1) -> Any:
-    env = object.__new__(BalanceInfantryJoystickVMCEnv)
+def _fake_env(vmc: VMCConfig, num_envs: int = 1, env_cls: Any = None) -> Any:
+    env = object.__new__(env_cls if env_cls is not None else BalanceInfantryJoystickVMCEnv)
     env._cfg = SimpleNamespace(
         control_config=ControlConfig(
             vmc=vmc,
@@ -250,6 +252,42 @@ def test_vmc_torques_match_virtual_pd_plus_feedforward() -> None:
     np.testing.assert_allclose(taus[0, 0], expected_tau4[0], rtol=2e-4, atol=1e-6)  # LF ← τ4
     np.testing.assert_allclose(taus[0, 3], expected_tau1[1], rtol=2e-4, atol=1e-6)  # RR ← τ1
     np.testing.assert_allclose(taus[0, 1], expected_tau4[1], rtol=2e-4, atol=1e-6)  # RF ← τ4
+
+
+@pytest.mark.parametrize("env_cls", [BalanceInfantryJumpEnv, BalanceInfantryJumpPowerEnv])
+def test_play_mode_uses_ff_anneal_target(env_cls: Any) -> None:
+    """play 不跑课程，VMC 前馈应按 ff_anneal_target 取值，与训练末态一致。"""
+    vmc = _vmc_cfg(feedforward_force=80.0, ff_anneal_target=0.0)
+    env = _fake_env(vmc, env_cls=env_cls, num_envs=1)
+    leg = _nominal_leg_state()
+    env._vmc_phi1 = leg["phi1"]
+    env._vmc_phi4 = leg["phi4"]
+    env._vmc_phi0 = leg["phi0"]
+    env._vmc_phi2 = leg["phi2"]
+    env._vmc_phi3 = leg["phi3"]
+    env._vmc_sigma1 = leg["sigma1"]
+    env._vmc_L0 = leg["L0"].copy()
+    env._vmc_L0_dot = np.zeros((1, 2))
+    env._theta_vmc_l = np.zeros(1)
+    env._theta_vmc_r = np.zeros(1)
+    env._vmc_theta_dot = np.zeros((1, 2))
+    env._vmc_ff = np.array([vmc.feedforward_force])
+    env._base_vmc_ff = env._vmc_ff.copy()
+    env._vmc_F = np.zeros((1, 2))
+    env._vmc_T = np.zeros((1, 2))
+    env._vmc_F_ff = np.zeros((1, 2))
+    env._vmc_l0_ref = leg["L0"] + 0.01
+    env._vmc_theta_ref = np.zeros((1, 2))
+
+    # 训练初期（curriculum scale=0）→ 满额 feedforward_force
+    env._dr_manager = SimpleNamespace(_provider=SimpleNamespace(_get_curriculum_scale=lambda _e: 0.0))
+    env._compute_vmc_torques(None)
+    np.testing.assert_allclose(env._effective_vmc_ff, vmc.feedforward_force, rtol=1e-12)
+
+    # play → 按训练末态 ff_anneal_target
+    env._play_mode = True
+    env._compute_vmc_torques(None)
+    np.testing.assert_allclose(env._effective_vmc_ff, vmc.ff_anneal_target, rtol=1e-12)
 
 
 def test_vmc_theta_pd_direction_is_consistent_with_pitch_free_swing() -> None:

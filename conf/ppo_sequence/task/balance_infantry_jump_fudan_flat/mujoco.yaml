@@ -35,7 +35,7 @@ algo:
     extra_learning_rate: 4.0e-4
     encoder_grad_norm: 0.1
     entropy_coef: 10.0e-3             # 10e-3 把动作 std 顶在 0.7 上方（实测 last=0.73）
-    entropy_coef_end: 3.33e-3
+    entropy_coef_end: 10.0e-3
     entropy_anneal_start: 2000
     entropy_anneal_iters: 5000
     schedule: "adaptive"
@@ -50,25 +50,25 @@ env:
     #model_file: src/unilab/assets/robots/balance_infantry/balance_infantry.xml
     #model_file: src/unilab/assets/robots/balance_infantry/scene_flat.xml
     #model_file: src/unilab/assets/robots/balance_infantry/scene_step.xml    # 固定台阶地形: 三级直台阶 5/20/42cm + 环形台阶; 用它时须关 terrain_scan
-    model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027.xml
-    # 渲染专用场景(191 个 geom)。不设则 viewer 用 model_file 渲染 5.7 万 geom，播放会卡。
-    visual_model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027_visual.xml
-    #注意：model_file 与 terrain 互斥，启用 model_file 时 terrain 必须保持 ~
+    # model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027.xml
+    # # 渲染专用场景(191 个 geom)。不设则 viewer 用 model_file 渲染 5.7 万 geom，播放会卡。
+    # visual_model_file: src/unilab/assets/robots/balance_infantry/scene_rmuc2027_visual.xml
+    # #注意：model_file 与 terrain 互斥，启用 model_file 时 terrain 必须保持 ~
     # （否则触发地形物化 → 临时 XML → 绕过 scene_rmuc2027.mjb → 从 XML 重编 57k geom，约 14 分钟且当前会报错）
-    # terrain:
-    #   generator:
-    #     curriculum: true
-    #     size: [8.0, 8.0]
-    #     num_rows: 10
-    #     num_cols: 4
-    #     border_width: 1.0
-    #     add_lights: true
-    #     horizontal_scale: 0.1
-    #     selected_terrain_types: ["flat", "hf_pyramid_slope", "box_pyramid_stairs_inv",  "random_rough"]
-    #   hfield_name: terrain_hfield
-    #   geom_name: floor
-    terrain: ~
-    fragment_files: []
+    terrain:
+      generator:
+        curriculum: true
+        size: [8.0, 8.0]
+        num_rows: 10
+        num_cols: 4
+        border_width: 1.0
+        add_lights: true
+        horizontal_scale: 0.1
+        selected_terrain_types: ["flat", "hf_pyramid_slope", "box_pyramid_stairs"]
+      hfield_name: terrain_hfield
+      geom_name: floor
+    # terrain: ~
+    # fragment_files: []
   terrain_scan:
     enabled: true
     geom_name: floor
@@ -83,7 +83,7 @@ env:
     demote_frac: 0.1
     spawn_height_margin: 0.05
     curriculum_mode: "hybrid"
-    tracking_reward_demote_threshold: 0.4   # 对齐复旦 legged_robot.py:870 的 0.4（原默认 0.3 比复旦更严）
+    tracking_reward_demote_threshold: 0.25   # 对齐复旦 legged_robot.py:870 的 0.4（原默认 0.3 比复旦更严）
     cycle_top_frac: 0.0                     # 对齐复旦：顶部溢出重采样回 [0,9] 全区；默认 0.5 只回 [5,9) 会锁死在顶段
     type_curriculum_enabled: false
     type_curriculum_switch_interval: 200
@@ -99,16 +99,18 @@ env:
     base_height_rangefinder: base_height_rangefinder
   commands:
     vel_limit:
-      - [-2.5, 0, -8.0]
-      - [2.5, 0, 8.0]
-    cmd_curriculum_enabled: true
+      - [-2.5, 0, -3.0]
+      - [2.5, 0, 3.0]
+    cmd_curriculum_enabled: false
     jump_curriculum_enabled: false         # 是否开启跳跃 curriculum（独立于 cmd_curriculum_enabled）
     initial_vel_range: [-1.0, 1.0]  # 初始速度范围
     initial_yaw_range: 1.0           # 初始 yaw 范围，随 curriculum 等比扩大至 4.0
     height_limit:
       - 0.18
-      - 0.39
-    resampling_time: 6.0
+      - 0.32
+    # 对齐复旦 jump（legged_robot_config.py:96 = 20.0）：跳跃是 0.5~1 s 级的循环，
+    # 6 s 换一次命令会让高度目标中途乱跳、把起跳节奏打断。0 = 永不重采样（固定命令）。
+    resampling_time: 20.0
     rel_standing_envs: 0.0   # 站着不动
     # 台阶地形：把 |vx| 抬离 0（速度太小冲不上台阶）。比例是相对该 env 当前课程
     # 速度上限的：|vx| ≥ frac × max(|课程下界|, |课程上界|)，符号沿用采样值。
@@ -124,24 +126,23 @@ env:
     # ── 指令分块：同一策略内按 env 分配 normal / dash / spin ──
     cmd_buckets_enabled: true
     normal_yaw_limit: 3.5            # normal |yaw| 上限（课程 yaw 范围更小时跟随课程）
-    dash_rel_envs: 0.3               # 30% 非站立 env 专跑高速
-    dash_start_steps: 48000          # =2000 iter（24 steps/iter，即 runner.num_steps_per_env）后才开启 dash
+    dash_rel_envs: 0.0               # 30% 非站立 env 专跑高速
+    dash_start_steps: 000          # =2000 iter（24 steps/iter，即 runner.num_steps_per_env）后才开启 dash
     dash_lin_vel_ranges: [[1.8, 2.8], [-2.8, -1.8]]   # absolute 模式用；density 模式不看这个
     dash_range_mode: slice           # slice = 课程上段矩形（形状同绝对区间，随课程等比伸缩）
     dash_slice_low_frac: 0.642857    # 0.642857 = 1.8/2.8，满量程时下界正好 1.8
     # dash_power: 3.0                # 仅 dash_range_mode: density 时使用
     dash_yaw_ranges: [[-3.14159, 3.14159]]   # dash 允许同时转向：±π
-    spin_rel_envs: 0.2                # 20% 就地旋转（vx=0，yaw 3.5~7.5，随课程 clip）
+    spin_rel_envs: 0.1                # 20% 就地旋转（vx=0，yaw 3.5~7.5，随课程 clip）
     auto_jump_threshold: 0.00     # 测距触发自动跳跃阈值 (m)，设 0 关闭
-    auto_jump_hold_time: 0.6     # 自动跳跃触发后 cmd_jump 保持时长 (s)
+    auto_jump_hold_time: 10.2     # 自动跳跃触发后 cmd_jump 保持时长 (s)
     auto_jump_cooldown: 1.00      # 两次自动跳跃触发的最小间隔 (s)
-    step_height_assist_threshold: 0.80  # 台阶阈值 (m)，也是总开关：0 = 前向辅助全关
+    step_height_assist_threshold: 0.0   # 台阶阈值 (m)，也是总开关；跳跃任务不做台阶 → 0 关闭（省掉每步测距）
     # 坡道阈值单独配（省略/None = 沿用台阶值；0 = 只关坡道）。
     # 射线在 base 前方 0.30 m 水平打出，坡道上命中距离 d = h_base/slope ≈ 2.764/level
     # （slope = level/9 × 0.7，h_base≈0.215 m）：level 4→0.69，5→0.55，6→0.46，7→0.40。
     # 旧值 0.80 从 level≈3.5 起就长期命中，坡道辅助实际是常开的。
     # 0 = 坡道不参与辅助（台阶仍按上面 0.80 工作）；只想抬陡坡用 0.47（约 level≥6）。
-    step_height_assist_threshold_slope: 0.80
     step_height_assist_bias: 0.10       # 检测到前方地形抬高时 height_cmd 的抬升量 m
     step_height_assist_hold_time: 1.5   # 抬升保持时长 s（到期自动回到原命令）
     step_height_assist_rate: 0.40       # 高度目标逼近速率上限 m/s（0.4 → 10 cm 用 0.25 s）
@@ -160,7 +161,7 @@ env:
       L3: 0.254
       L4: 0.215
       L5: 0.0
-      feedforward_force: 80.0
+      feedforward_force: 00.0
       ff_anneal_target: 00.0
     action_smoothing: 1.0            # 1.0=无滤波
   noise_config:
@@ -229,54 +230,49 @@ play_profile:
   enabled: true
   env:
     scene:
-      terrain: ~
-      # terrain:
-      #   generator:
-      #     num_rows: 5
+      #terrain: ~
+      terrain:
+        generator:
+          num_rows: 5
     domain_rand:
       # play 用训练末态的扰动强度：initial=1 → scale 恒为 1（scale = 1 + 0*progress）
       curriculum_initial_scale: 1.0
 reward:
   scales:
-    # ══ 复旦 Isaac 原版（wheel_legged_gym LeggedRobotCfg.rewards.scales, L185-210）══
-    # 跳跃门控仍走本环境的 jump_in_progress（复旦原版是 was_in_flight）
-    tracking_lin_vel: 2.0      # 原版 1.0；原式 exp(-err²/σ)*2，本实现无 ×2 → 2.0 才等效果
+    tracking_lin_vel: 2.0      # 复旦 1.0，但原式 exp(-err²/σ)*2，本实现没有 ×2
+    tracking_lin_vel_enhance: 1.0    # 复旦原式 (exp(-err²/σ/10)-1)*2，值域 [-2,0]，正权重（复旦同款 1.0）
     tracking_ang_vel: 1.0
-    flight: 2.0
-    encourage_jump: 5.0        # tanh(2·vz) 值域[-0.2,1] → 上限 1.0，仍是跳跃项里最小的
-    base_height_flight: 12.0
-    leg_tuck: 10.0                   # 复旦 1.7；去掉裁剪后需与 base_height_flight 同量级
-    wheel_air_height: 8.0
-    takeoff_extend: 2.0
-    line_z: 12.0
-    # 轮子离地高度：跳窗口内两轮离地时按轮底高度线性给分（0 → 1）。
-    # 与 flight 同门控，但连续可微，用来给"跳更高"提供梯度。
-    stair_leg_tuck: 3         # 台阶地形专用收腿（独立项）；前方比后方高 > stair_leg_tuck_min_step 时启用
-    swing_vertical: -2.0      # 复旦 pen_theta_no0：腿收到正下方（绝对摆角）
-    nominal_state: -1.0       # 复旦 nominal_state：Δθ² + 10·ΔL0²（含左右腿长差约束）
-    tracking_lin_vel_precise: -0.4  # 复旦 tracking_lin_vel_enhance 等价（raw≥0，负权重；满额 -2.0）
-    tracking_ang_vel_quad: -0.2
-    action_rate: -0.01
+    flight: 0.15
+    encourage_jump: 1.0
+    base_height_flight: 6.0
+    leg_tuck: 1.7
+    takeoff_extend: 0.5
+    line_z: 6.0
+    swing_vertical: -2.0       # 复旦 pen_theta_no0（腿收到正下方）
+    nominal_state: -1.0        # 复旦 nominal_state（Δθ² + 10·ΔL0²）
+    action_rate: -0.04
     torques: -5.0e-5
     orientation: -25.0
-    collision: -2.0
-    spin_drift: -4.0
-    stand: 0.0
-    # 跳跃中 base_height 被 jump_in_progress 置 0；base_height_precise 在离地且高于起跳高度时给满
-    base_height: 1.0      # 奖励式 raw=1-(err/σ)²；误差 0 → +1.5，超 σ 后转负
-    base_height_precise: 0.5
-    tracking_lin_vel_quad: -0.5    # (e/range)²
-    swing_vel: -0.04
     ang_vel_xy: -0.1
-    lin_vel_z: -0.1
-    leg_len_symmetry: -0.5
+    collision: -2.0
 
-    # ── 复旦原版没有的其它项：显式置 0（保留 key 便于回退，不做删除）──
-    tilt_precise: 0.0
-    tracking_yaw: 0.0
+    # ── 复旦 jump 没有、但本环境要保留的项 ──
+    wheel_air_height: 0.5      # 轮底高度连续梯度（给"跳更高"提供可微梯度）
+    base_height: 0.0           # 高度跟踪：只在非跳跃模式生效（jump_in_progress 时输出 0）
+    base_height_precise: 0.0   # 高度精确跟踪：同上，仅非跳跃模式
+
+    # ── 其余复旦没有的项：显式置 0（保留 key 便于回退，不做删除）──
+    tracking_lin_vel_quad: 0.0
+    tracking_ang_vel_quad: 0.0
     tracking_ang_vel_precise: 0.0
+    tracking_yaw: 0.0
+    swing_vel: 0.0
+    leg_len_symmetry: 0.0
+    lin_vel_z: 0.0
+    spin_drift: 0.0
+    stand: 0.0
+    tilt_precise: 0.0
     swing_symmetry: 0.0
-    # 10×(L0l−L0r)² 腿长差（复旦原项，10 在函数内）；只在跳跃窗口内且已离地时计
     wheel_slip: 0.0
     vertex_penalty: 0.0
     wheel_contact: 0.0
@@ -288,8 +284,9 @@ reward:
     crash_landing: 0.0
     dof_acc: 0.0
     action_smooth: 0.0
+
   # ── 单奖励裁剪：已关闭（0 = 不裁剪，直接加权求和）──
-  clip_range: 2.5
+  clip_range: 3.0
 
   powerless_curriculum_threshold: 0.25 # curriculum progress 超此值启用无力期
   powerless_probability: 0.15          # 无力期概率（从 0.2 降到 0.1）
@@ -302,8 +299,12 @@ reward:
   jump_stand_height: 0.2            # 旧字段（已失效，见下一行）；保留兼容
   jump_stand_height_range: [0.18, 0.30]   # 进入跳跃时高度目标重采样区间 [lo, hi]
   # ── 起跳门控 ──────────────────────
-  jump_height_error_max: 0.1      # 高度误差上限 (m)，达标才给跳跃命令
-  jump_lin_vel_error_max: 1.0       # 速度误差上限 (m/s)
+  # ── 起跳门控：全部关闭 ──
+  # 跳跃只由 jump_cooldown_s 控制节奏；不再检查高度/速度是否跟得上。
+  jump_require_tracking: true
+  jump_require_height_tracking: true
+  jump_height_error_max: 0.1        # 仅 jump_require_height_tracking=True 时生效 (m)
+  jump_lin_vel_error_max: 1.0       # 仅 jump_require_tracking=True 时生效 (m/s)
   jump_height_play: 1
   # ── leg_tuck 离地门控（本环境扩展，非复旦原逻辑）──────
   # 门控 = jump_in_progress & ( (was_in_flight & vz > leg_tuck_reach_vz)
@@ -319,13 +320,6 @@ reward:
   # 形状 exp(-(两腿误差之和)*decay)，decay=4 即复旦原值。注意 decay 越大，
   # 直腿处的白给分越少但收腿梯度也越弱（L0=0.31：4→0.33/梯度-2.6，10→0.06/梯度-1.2）。
   leg_tuck_decay: 4.0
-  # ── stair_leg_tuck 台阶地形专用收腿（独立新项，不并入 leg_tuck）──
-  # 门控 = 台阶地形 & (后扫描点离地 − 前扫描点离地) > 阈值，即前方地形高出一级台阶。
-  # 只看几何，不看跳跃状态。权重在 reward.scales 里，当前未启用。
-  stair_leg_tuck_min_step: 0.06    # 前/后扫描点地形高差阈值 (m)
-  # 形状（两腿取平均）：单段线性，soft_start 以上给 0，target 处给满。
-  stair_leg_tuck_target: 0.17      # 目标腿长 (m)，此长度给满分
-  stair_leg_tuck_soft_start: 0.38  # 腿长高于此值不给分 (m)，实测最长腿长 0.361
   # ── wheel_air_height 形状：轮底离地 < margin 不给分，margin→full 线性升到 1 ──
   # 梯度集中在 10cm 以上，避免刚离地 1~2cm 就开始拿分。
   wheel_air_margin: 0.0            # 轮底高于此值才开始给分 (m)
@@ -342,6 +336,9 @@ reward:
   takeoff_extend_target_l0: 0.31    # takeoff_extend 目标腿长 (m)：站立稳态 L₀≈0.29，L₀ 实测上限≈0.36
   takeoff_extend_decay: 4.0         # exp(-Σ|L₀-target|·decay)，单位 1/m
   jump_enter_height_range: [0.18, 0.30]  # 判定≠进入：base_height 落进这个固定区间才算真正进入跳跃
+  jump_cooldown_s: 0.0            # 落地/失败后等固定时间再自动发下一条跳命令（不等 6 s 命令重采样）
+  jump_gate_by_state: false       # false=按 cmd_jump 门控（命令切换，配合冷却）；true=按 jump_in_progress（复旦口径）
+  jump_resample_height_on_entry: false   # 发跳命令时不再把高度目标重采样进 jump_stand_height_range
   leg_length_sigma: 0.12          # σ：腿长误差2cm拿 37%
   body_corner_clearance_threshold: 0.06  # 角点离地 < 此值（m）开始惩罚
   stand_cmd_linvel_threshold: 0.10

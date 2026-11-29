@@ -64,7 +64,7 @@ env:
         border_width: 1.0
         add_lights: true
         horizontal_scale: 0.1
-        selected_terrain_types: ["flat","hf_pyramid_slope","box_pyramid_stairs_inv","random_rough"]
+        selected_terrain_types: ["flat",“box_pyramid_stairs","hf_pyramid_slope","random_rough"]#
       hfield_name: terrain_hfield
       geom_name: floor
     # terrain: ~
@@ -114,7 +114,7 @@ env:
     height_limit:
       - 0.18
       - 0.39
-    resampling_time: 6.0
+    resampling_time: 10.0
     rel_standing_envs: 0.0   # 站着不动
     # 台阶地形：把 |vx| 抬离 0（速度太小冲不上台阶）。比例是相对该 env 当前课程
     # 速度上限的：|vx| ≥ frac × max(|课程下界|, |课程上界|)，符号沿用采样值。
@@ -123,13 +123,13 @@ env:
     # 台阶地形的命令边界：只加向前下界，上界跟随课程；转向放满 ±π。
     # 实际区间 = [max(课程下界, stair_min_vx), 课程上界]。
     stair_min_vx: 0.0                # 台阶 vx 硬下界 (m/s)，不允许后退/原地磨蹭
-    stair_yaw_limit: 0.52359878      # 台阶 |yaw| 范围 (rad/s) = π/6 ≈ 30°/s，配合正向 vx 才能直线冲台阶
+    stair_yaw_limit: 0.5      # 台阶 |yaw| 范围 (rad/s) = π/6 ≈ 30°/s，配合正向 vx 才能直线冲台阶
     cmd_curriculum_sustain_threshold: 1  # 连续通过次数（与 joystick 对齐）
     cmd_curriculum_sustain_threshold_bad: 1  # 连续失败次数才降速（与 joystick 对齐）
     cmd_curriculum_min_cmd_speed: 0.5  # episode 平均 |cmd_vx| 超过此值才参与课程判定（与 joystick 对齐）
     # ── 指令分块：同一策略内按 env 分配 normal / dash / spin ──
     cmd_buckets_enabled: true
-    normal_yaw_limit: 3.5            # normal |yaw| 上限（课程 yaw 范围更小时跟随课程）
+    normal_yaw_limit: 5            # normal |yaw| 上限（课程 yaw 范围更小时跟随课程）
     dash_rel_envs: 0.3               # 30% 非站立 env 专跑高速
     dash_start_steps: 48000          # =2000 iter（24 steps/iter，即 runner.num_steps_per_env）后才开启 dash
     dash_lin_vel_ranges: [[1.8, 2.8], [-2.8, -1.8]]   # absolute 模式用；density 模式不看这个
@@ -236,6 +236,11 @@ play_profile:
       terrain:
         generator:
           num_rows: 5
+    terrain_curriculum:
+      enabled: true                  
+      init_level: 5                
+      randomize_init_level: false
+      tracking_reward_demote_threshold: -1.0   # 跟踪 < -1 不可能 → 永不降级
     domain_rand:
       # play 用训练末态的扰动强度：initial=1 → scale 恒为 1（scale = 1 + 0*progress）
       curriculum_initial_scale: 1.0
@@ -243,7 +248,7 @@ reward:
   fudan_exact_rewards: false
   # 力矩软壁垒起点：|τ−bias|/half 超过这个比例后二次增长（满限幅时每关节贡献 1.0）。
   # 0.9 = 留 4 N·m 余量（腿 half=40 → 36 N·m 起罚；轮 half=4 → 3.6 N·m 起罚）。
-  torque_limit_start: 0.9
+  torque_limit_start: 0.95
   scales:
     tracking_lin_vel: 1.5
     tracking_lin_vel_enhance: 1.5
@@ -257,7 +262,7 @@ reward:
     orientation: -25.0
     dof_vel: -2.5e-5
     dof_acc: -1.0e-7
-    torques: -2.0e-4
+    torques: -1.0e-4
     # 力矩软壁垒：越接近限幅罚越大。针对实机"电机容易打到限幅 + 电池欠压"，
     # 与 torques(Στ²) 不同，它只惩罚接近限幅的部分，逐关节归一化（轮子不会被腿掩盖）。
     torque_limit_soft: -1.0
@@ -270,11 +275,13 @@ reward:
 
     # ── 复旦台阶任务没有的其它项：显式置 0（保留 key 便于回退）──
     stair_leg_tuck: 1.0
+    # 台阶攀爬事件：后扫描点抬到前点初值 = 成功；前点退回后点初值 = 退开（负 scale 即惩罚）
+    stair_climb_success: 300.0
+    stair_climb_retreat: -15.0
     tilt_precise: 0.0
     tracking_yaw: 0.0
     tracking_ang_vel_precise: 0.0
     tracking_ang_vel_quad: 0.0
-    tracking_lin_vel_precise: 0.0
     tracking_lin_vel_quad: 0.0
     swing_symmetry: 0.0
     swing_vertical: 0.0
@@ -306,6 +313,19 @@ reward:
   # 形状（两腿取平均）：单段线性，soft_start 以上给 0，target 处给满。
   stair_leg_tuck_target: 0.17      # 目标腿长 (m)，此长度给满分
   stair_leg_tuck_soft_start: 0.38  # 腿长高于此值不给分 (m)，实测最长腿长 0.361
+  # ── 台阶攀爬事件（stair_climb_success / stair_climb_retreat）──
+  # 进入：台阶地形 & (back − front) > min_diff，冻结 front0/back0/base_z0（**不看命令**）
+  # 成功：back <= front0 + tol 且 base_z 抬升 >= rise_frac×(back0−front0)，保持 hold_s
+  # 退开：front >= back0 − tol，保持 hold_s
+  # 超时：timeout_s → 终止 episode（不许在台阶前磨蹭）
+  # 用冻结初值而不是当前值：否则「退开」时前后点也会等高，会被误判成成功。
+  stair_climb_min_diff: 0.08       # 进入门限：back − front > 此值 (m)
+  stair_climb_tol: 0.02            # 高度比较容差 (m)
+  stair_climb_hold_s: 0.20         # 事件需连续保持 (s)
+  stair_climb_timeout_s: 4.0       # 超时 (s) → 终止
+  stair_climb_rise_frac: 0.30      # 成功需 base_z 抬升 ≥ frac × 初始高差
+  stair_climb_cooldown_s: 1.0      # 事件后冷却 (s)
+  stair_climb_terminate_on_timeout: true
   tracking_sigma: 0.25
   tracking_quad_range: 1.0        # tracking_lin_vel_quad 的容差边界 (m/s)：|e|<1.0 给正分
   tracking_sigma_dynamic: false   # 复旦是固定 σ（exp(-err²/σ)），不随 cmd 放大

@@ -246,7 +246,7 @@ play_profile:
       curriculum_initial_scale: 1.0
     reward_config:
       wheel_power_cmd_random: false
-      wheel_power_limit: 120.0
+      wheel_power_limit: 200.0
       wheel_power_cmd_resample_s: 0.0
 reward:
   fudan_exact_rewards: false
@@ -256,6 +256,15 @@ reward:
   # 只罚四条腿：轮子的电气约束归功率投影（超 P_max 直接削力矩），机械夹紧归 ±4 N·m，
   # 再叠一条软壁垒等于对同一个限幅罚两次；而且跑起来功率早就把轮到力矩压到 1–2 N·m。
   torque_limit_soft_legs_only: true
+  # ── 奖励归约（dispatch 层，作用于全部项，与功率模型无关）──
+  # 复旦台阶任务 clip_single_reward = 1（jump/ 那套才是 2.5）。本环境与之等价：
+  # 先把 raw*scale 裁到 ±clip_range，再整体乘 ctrl_dt 后求和。
+  clip_range: 1.5
+  # 逐项放开裁剪，优先于 clip_range。.inf = 不裁；0 或负值不算有效覆盖，会回落全局裁剪。
+  # 台阶两项是稀疏事件（每次进入只给一步），被 1.5 裁住后 scale 调到多大都还是 1.5。
+  clip_ranges:
+    stair_climb_success: .inf
+    stair_climb_retreat: .inf
   scales:
     tracking_lin_vel: 1.5
     tracking_lin_vel_enhance: 2.0
@@ -332,10 +341,6 @@ reward:
   wheel_power_projection_enabled: true
   wheel_power_projection_min_k: 0.05   # k 下限，避免解到 0 彻底失力
   wheel_power_projection_legs: false   # 实机只限底盘电机，腿不缩
-
-  # 复旦台阶任务 clip_single_reward = 1（jump/ 那套才是 2.5）。
-  # 本环境 dispatch 与复旦等价：都裁剪 raw*scale 到 ±clip，再整体乘 ctrl_dt。
-  clip_range: 1.5
 
   powerless_curriculum_threshold: 0.25 # curriculum progress 超此值启用无力期
   powerless_probability: 0.15          # 无力期概率（从 0.2 降到 0.1）

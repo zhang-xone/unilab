@@ -12,13 +12,16 @@
 import numpy as np
 import pytest
 
-from unilab.envs.locomotion.balance_infantry import joystick as _flat
 from unilab.envs.locomotion.balance_infantry import joystick_vmc as _vmc
 
+# 注：``BalanceInfantryJoystickFlat``（joystick.py）已不再提供 ``effective_cmd_vx_bounds``
+# —— 它的地形命令限幅改走 ``apply_stair_command_limits``（见 test_balance_infantry_stair_vx_bias.py），
+# 因此这里只对仍保留该契约的 joystick_vmc 做校验。
 
-@pytest.fixture(params=[_flat, _vmc], ids=["flat", "vmc"])
+
+@pytest.fixture(params=[_vmc], ids=["vmc"])
 def J(request):
-    """同一组契约测试跑两个 env 模块，防止 joystick_vmc 漂移。"""
+    """同一组契约测试跑 joystick_vmc。"""
     return request.param
 
 

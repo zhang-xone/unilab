@@ -196,6 +196,10 @@ class BalanceRewardConfig:
             "collision": 0.0,
             # ── 台阶专用收腿（与跳跃无关）──
             "stair_leg_tuck": 0.0,
+            # ── 台阶攀爬事件：成功后扫描点抬升到前点初值 = 1.0；
+            #    前点降回后点初值 = 1.0（用负 scale 变成惩罚）──
+            "stair_climb_success": 0.0,
+            "stair_climb_retreat": 0.0,
         }
     )
     base_height_target: float = 0.18
@@ -267,6 +271,21 @@ class BalanceRewardConfig:
     #   L >= soft_start → 0；L == target → 1；中间线性
     # 用线性而不是 exp：实测最长腿长 0.361，exp 在伸直处已饱和，只剩常数偏置。
     stair_leg_tuck_soft_start: float = 0.37  # 腿长高于此值完全不给分 (m)；实测最长腿长 0.361
+    # ── 台阶攀爬事件判定（stair_climb_success / stair_climb_retreat）──────
+    # 进入：台阶地形 & on_stair_terrain & (back_above − front_above) > min_diff
+    # 此时冻结 front0 / back0 / base_z0（前高后低，前方有一级台阶）。
+    # 成功：back_above <= front0 + tol      → 后点抬到前点「进入时的」高度
+    #       （拿当前 front 当参照会把「退开」也判成功，必须用冻结初值）
+    #       并且 base_z − base_z0 >= rise_frac × (back0 − front0)，排除原地伸腿
+    # 退开：front_above >= back0 − tol      → 前点降回后点初值
+    # 超时：timeout_s 内两种事件都没发生 → 终止 episode（不许在台阶前磨）
+    stair_climb_min_diff: float = 0.08       # 进入门限：back − front > 此值 (m)
+    stair_climb_tol: float = 0.02            # 高度比较容差 (m)
+    stair_climb_hold_s: float = 0.20         # 事件需连续保持的时间 (s)
+    stair_climb_timeout_s: float = 4.0       # 超时 (s) → 终止
+    stair_climb_rise_frac: float = 0.30      # 成功需 base_z 抬升 ≥ frac × 初始高差
+    stair_climb_cooldown_s: float = 1.0      # 事件结束后冷却 (s)
+    stair_climb_terminate_on_timeout: bool = True  # 超时是否直接终止 episode
     # ── 跳跃 Assist（辅助速度） ──────────────────────────
     # ── 华南虎风格：独立 probability + force_scale 双通道衰减 ──
     body_corner_clearance_threshold: float = 0.08  # 角点离地 < 此值（m）开始惩罚
@@ -303,41 +322,41 @@ class BalanceRoughTerrainCfg(TerrainGeneratorCfg):
             ),
             "pyramid_stairs": pyramid_stairs(
                 proportion=0.1,
-                step_height_range=(0.005, 0.21),
+                step_height_range=(0.05, 0.22),
                 step_width=0.6,
                 platform_width=2.4,
                 border_width=0.2,
             ),
             "pyramid_stairs_inv": pyramid_stairs_inv(
                 proportion=0.1,
-                step_height_range=(0.005, 0.21),
+                step_height_range=(0.05, 0.22),
                 step_width=0.6,
                 platform_width=2.4,
                 border_width=0.2,
             ),
             "box_pyramid_stairs": box_pyramid_stairs(
                 proportion=0.05,
-                step_height_range=(0.005, 0.21),
-                step_width=0.6,
+                step_height_range=(0.05, 0.22),
+                step_width=0.3,
                 platform_width=2.4,
                 border_width=0.2,
             ),
             "box_pyramid_stairs_inv": box_pyramid_stairs_inv(
                 proportion=0.05,
-                step_height_range=(0.005, 0.21),
+                step_height_range=(0.05, 0.22),
                 step_width=0.6,
                 platform_width=2.4,
                 border_width=0.2,
             ),
             "hf_pyramid_slope": hf_pyramid_slope(
                 proportion=0.15,
-                slope_range=(0.0, 0.4),  # tan 值：实测坡面角 名义 20.8° / 最大 22.0°（22° 上限）
+                slope_range=(0.0, 0.5),  # tan 值：实测坡面角 名义 20.8° / 最大 22.0°（22° 上限）
                 platform_width=2.0,
                 border_width=0.2,
             ),
             "hf_pyramid_slope_inv": hf_pyramid_slope_inv(
                 proportion=0.15,
-                slope_range=(0.0, 0.4),  # tan 值：实测坡面角 名义 20.8° / 最大 22.0°（22° 上限）
+                slope_range=(0.0, 0.5),  # tan 值：实测坡面角 名义 20.8° / 最大 22.0°（22° 上限）
                 platform_width=2.0,
                 border_width=0.2,
             ),
@@ -1309,6 +1328,9 @@ class BalanceInfantryJoystickEnv(BalanceInfantryBaseEnv):
         # 力矩软壁垒用的逐关节限幅（冷路径读一次；拿不到就退回 None = 该项恒 0）
         self._tau_limit = self._read_actuator_torque_limits()
 
+        # 台阶攀爬事件状态机（每个 env 一份；reset 时清零）
+        self._init_stair_climb_state()
+
         self._height_scan_dim = len(cfg.terrain_scan.measured_points_x) * len(
             cfg.terrain_scan.measured_points_y
         )
@@ -1560,6 +1582,8 @@ class BalanceInfantryJoystickEnv(BalanceInfantryBaseEnv):
         self._contact_filt[env_ids] = False
         self._last_contacts[env_ids] = False
         self._prev_filtered_actions[env_ids] = 0.0
+        self._reset_stair_climb_state(env_ids)
+        self._stair_event[env_ids] = 0
 
         obs, info = super().reset(env_ids)
 
@@ -2464,6 +2488,9 @@ class BalanceInfantryJoystickEnv(BalanceInfantryBaseEnv):
             "spin_drift": self._reward_spin_drift,
             # ── 台阶地形专用收腿（独立项，仅看地形几何，与跳跃无关）──
             "stair_leg_tuck": self._reward_stair_leg_tuck,
+            # ── 台阶攀爬事件（后点抬到前点初值 = 成功；前点退回后点初值 = 退开）──
+            "stair_climb_success": self._reward_stair_climb_success,
+            "stair_climb_retreat": self._reward_stair_climb_retreat,
             # ── 腿对称 / 摆角归零惩罚（复旦风格） ──
             "nominal_state": self._reward_nominal_state,
             # ── 轮子接触惩罚 ──────────────────
@@ -3043,6 +3070,164 @@ class BalanceInfantryJoystickEnv(BalanceInfantryBaseEnv):
 
     # ── K. 原跳跃奖励（保留阶段相关奖励）──────────────────
 
+    # -----------------------------------------------------------------
+    # 台阶攀爬事件（stair_climb_success / stair_climb_retreat）
+    # -----------------------------------------------------------------
+
+    def _init_stair_climb_state(self) -> None:
+        """分配台阶攀爬事件的 per-env 状态。reset 时也走这里清零。"""
+        n = int(self._num_envs)
+        dtype = self._np_dtype
+        self._stair_active = np.zeros(n, dtype=bool)
+        self._stair_front0 = np.zeros(n, dtype=dtype)
+        self._stair_back0 = np.zeros(n, dtype=dtype)
+        self._stair_base_z0 = np.zeros(n, dtype=dtype)
+        self._stair_timer = np.zeros(n, dtype=dtype)
+        self._stair_hold_ok = np.zeros(n, dtype=np.int32)
+        self._stair_hold_back = np.zeros(n, dtype=np.int32)
+        self._stair_cooldown = np.zeros(n, dtype=dtype)
+        # 本控制步的事件标志：0=无 1=成功 2=退开 3=超时
+        self._stair_event = np.zeros(n, dtype=np.int8)
+        # 累计统计（只用于调试打印）
+        self._stair_stat_success = 0
+        self._stair_stat_retreat = 0
+        self._stair_stat_timeout = 0
+        self._stair_stat_entered = 0
+        self._stair_stat_dropped = 0
+        # 上一次打印时的累计值快照，用来算窗口增量
+        self._stair_stat_prev = (0, 0, 0, 0, 0)
+
+    def _reset_stair_climb_state(self, env_ids: np.ndarray) -> None:
+        """reset 部分 env 时清掉它们的台阶状态（不销毁累计统计）。"""
+        if env_ids.size == 0:
+            return
+        self._stair_active[env_ids] = False
+        self._stair_front0[env_ids] = 0.0
+        self._stair_back0[env_ids] = 0.0
+        self._stair_base_z0[env_ids] = 0.0
+        self._stair_timer[env_ids] = 0.0
+        self._stair_hold_ok[env_ids] = 0
+        self._stair_hold_back[env_ids] = 0
+        self._stair_cooldown[env_ids] = 0.0
+        # 注意：不清 _stair_event。事件标志要活到本步奖励结算完，
+        # 由 reset() 显式清零，否则成功/退开的奖励永远是 0。
+
+    def _update_stair_climb(
+        self,
+        front: np.ndarray,
+        back: np.ndarray,
+        on_stair: np.ndarray,
+        base_z: np.ndarray,
+        dt: float,
+    ) -> np.ndarray:
+        """推进台阶攀爬状态机，返回「本步超时应终止」的布尔掩码。
+
+        判据（全部用**进入时刻冻结**的初值，避免把退开误判成成功）：
+
+        - 进入：台阶地形 & ``back − front > stair_climb_min_diff``（**不看命令**，
+          否则「扫到台阶却没判定」会让人以为判据失效）
+        - 成功：``back <= front0 + tol`` 且 ``base_z − base_z0 >= rise_frac·d0``
+          且保持 ``stair_climb_hold_s``（``d0 = back0 − front0``）
+        - 退开：``front >= back0 − tol`` 且保持 ``stair_climb_hold_s``
+        - 超时：``stair_climb_timeout_s`` 内无事件 → 可选终止
+        - 冷却：事件后 ``stair_climb_cooldown_s`` 内不重新进入
+
+        注意 ``scan_*_above`` 数值越大表示该点地形**越低**，所以
+        "前方地形更高"是 ``back > front``，"后点抬到前点"是 ``back`` 变小到
+        ``front0``。
+
+        入参直接复用 ``info`` 里已算好的扫描量，避免重复采样地形。
+        """
+        dtype = get_global_dtype()
+        n = int(self._num_envs)
+        self._stair_event[:] = 0
+
+        rc = self._cfg.reward_config
+        min_diff = float(getattr(rc, "stair_climb_min_diff", 0.08))
+        tol = float(getattr(rc, "stair_climb_tol", 0.02))
+        hold_steps = max(1, int(round(float(getattr(rc, "stair_climb_hold_s", 0.2)) / max(dt, 1e-6))))
+        timeout_s = float(getattr(rc, "stair_climb_timeout_s", 4.0))
+        rise_frac = float(getattr(rc, "stair_climb_rise_frac", 0.3))
+        cooldown_s = float(getattr(rc, "stair_climb_cooldown_s", 1.0))
+        terminate_on_timeout = bool(getattr(rc, "stair_climb_terminate_on_timeout", True))
+
+        if front is None or back is None:
+            return np.zeros(n, dtype=bool)
+        front = np.asarray(front, dtype=dtype).reshape(-1)
+        back = np.asarray(back, dtype=dtype).reshape(-1)
+        on_stair = np.asarray(on_stair, dtype=bool).reshape(-1)
+        base_z = np.asarray(base_z, dtype=dtype).reshape(-1)
+        if front.size != n:
+            return np.zeros(n, dtype=bool)
+
+        # 冷却递减
+        self._stair_cooldown = np.maximum(self._stair_cooldown - dt, 0.0)
+
+        # 进入只看几何：不限制 cmd_vx。命令为 0 时也进入判定，
+        # 这样「扫到台阶却没判定」不会发生；惩罚仍只由几何事件触发。
+        can_enter = on_stair & (self._stair_cooldown <= 0.0) & ~self._stair_active
+        enter = can_enter & ((back - front) > min_diff)
+        if np.any(enter):
+            self._stair_active[enter] = True
+            self._stair_front0[enter] = front[enter]
+            self._stair_back0[enter] = back[enter]
+            self._stair_base_z0[enter] = base_z[enter]
+            self._stair_timer[enter] = 0.0
+            self._stair_hold_ok[enter] = 0
+            self._stair_hold_back[enter] = 0
+            self._stair_stat_entered += int(np.count_nonzero(enter))
+
+        # 离开台阶地形：静默退出（不计事件，但计数便于核对数字自洽）
+        drop = self._stair_active & (~on_stair)
+        if np.any(drop):
+            self._stair_stat_dropped += int(np.count_nonzero(drop))
+            self._reset_stair_climb_state(np.where(drop)[0])
+
+        active = self._stair_active
+        if not np.any(active):
+            return np.zeros(n, dtype=bool)
+
+        self._stair_timer[active] += dt
+        d0 = np.maximum(self._stair_back0 - self._stair_front0, 0.0)
+        rise_ok = (base_z - self._stair_base_z0) >= (rise_frac * d0)
+        ok_now = active & (back <= (self._stair_front0 + tol)) & rise_ok
+        back_now = active & (front >= (self._stair_back0 - tol))
+
+        self._stair_hold_ok = np.where(ok_now, self._stair_hold_ok + 1, 0).astype(np.int32)
+        self._stair_hold_back = np.where(back_now, self._stair_hold_back + 1, 0).astype(np.int32)
+
+        success = active & (self._stair_hold_ok >= hold_steps)
+        retreat = active & (self._stair_hold_back >= hold_steps) & ~success
+        timeout = active & (self._stair_timer > timeout_s) & ~success & ~retreat
+
+        if np.any(success):
+            self._stair_event[success] = 1
+            self._stair_stat_success += int(np.count_nonzero(success))
+        if np.any(retreat):
+            self._stair_event[retreat] = 2
+            self._stair_stat_retreat += int(np.count_nonzero(retreat))
+        if np.any(timeout):
+            self._stair_event[timeout] = 3
+            self._stair_stat_timeout += int(np.count_nonzero(timeout))
+
+        finished = success | retreat | timeout
+        if np.any(finished):
+            idx = np.where(finished)[0]
+            self._reset_stair_climb_state(idx)
+            self._stair_cooldown[idx] = cooldown_s
+
+        if terminate_on_timeout and np.any(timeout):
+            return timeout
+        return np.zeros(n, dtype=bool)
+
+    def _reward_stair_climb_success(self, ctx: RewardContext) -> np.ndarray:
+        """成功爬上一级台阶：本步事件标志为 1 时返回 1.0（乘正 scale）。"""
+        return (np.asarray(self._stair_event) == 1).astype(get_global_dtype())
+
+    def _reward_stair_climb_retreat(self, ctx: RewardContext) -> np.ndarray:
+        """从台阶前退回：本步事件标志为 2 时返回 1.0（乘负 scale 变惩罚）。"""
+        return (np.asarray(self._stair_event) == 2).astype(get_global_dtype())
+
     def _reward_stair_leg_tuck(self, ctx: RewardContext) -> np.ndarray:
         """台阶地形专用收腿奖励：前方比后方高出一级台阶时把腿收起来。
 
@@ -3521,6 +3706,19 @@ class BalanceInfantryJoystickEnv(BalanceInfantryBaseEnv):
         t5 = time.perf_counter()
 
         self._populate_info(state.info, sensors, tilt, base_body_contact_force, terminated, rw_theta, lw_theta, kin)
+
+        # 台阶攀爬事件：成功/退开计入奖励；超时可终止 episode。
+        # 放在 _populate_info 之后，直接复用已算好的扫描量，避免重复采样地形。
+        stair_timeout = self._update_stair_climb(
+            state.info.get("scan_front_above"),
+            state.info.get("scan_back_above"),
+            state.info.get("on_stair_terrain"),
+            state.info.get("base_z"),
+            _dt,
+        )
+        if np.any(stair_timeout):
+            terminated = np.asarray(terminated, dtype=bool) | stair_timeout
+            state.info["terminated"] = terminated
 
         self._prev_leg_len[:, 0] = self._vmc_L0[:, 1]
         self._prev_leg_len[:, 1] = self._vmc_L0[:, 0]
@@ -4585,6 +4783,26 @@ class BalanceInfantryJoystickEnv(BalanceInfantryBaseEnv):
                     f"  跟踪{float(_trk[_m].mean()) * 100:.0f}%"
                 )
             print("  [terrain] " + "  ".join(_parts))
+            # ── 台阶攀爬事件统计（本窗口增量 + 当前在判定的 env 数）──
+            # 累计值在 _stair_stat_* 里，这里减上一次打印的快照，得到窗口增量，
+            # 这样每个 debug 周期都能看出「这一段时间发生了什么」。
+            _ent = int(getattr(self, "_stair_stat_entered", 0))
+            _ok = int(getattr(self, "_stair_stat_success", 0))
+            _bk = int(getattr(self, "_stair_stat_retreat", 0))
+            _to = int(getattr(self, "_stair_stat_timeout", 0))
+            _dr = int(getattr(self, "_stair_stat_dropped", 0))
+            _prev = getattr(self, "_stair_stat_prev", (0, 0, 0, 0, 0))
+            _d_ent, _d_ok, _d_bk, _d_to, _d_dr = (
+                _ent - _prev[0], _ok - _prev[1], _bk - _prev[2], _to - _prev[3], _dr - _prev[4]
+            )
+            self._stair_stat_prev = (_ent, _ok, _bk, _to, _dr)
+            _active = int(np.count_nonzero(getattr(self, "_stair_active", np.zeros(0, dtype=bool))))
+            _rate = f"{_d_ok / _d_ent * 100:.0f}%" if _d_ent > 0 else "—"
+            print(
+                f"  [climb] 判定中{_active:4d}  窗口 进入{_d_ent:4d} 成功{_d_ok:4d}"
+                f" 退开{_d_bk:4d} 超时{_d_to:4d} 丢弃{_d_dr:4d}  成功率{_rate}"
+                f"  累计 进入{_ent} 成功{_ok} 退开{_bk} 超时{_to} 丢弃{_dr}"
+            )
         # ── 力矩饱和诊断（实机电机打限幅 / 电池欠压的对策验收指标）──
         _lim = getattr(self, "_tau_limit", None)
         if _lim is not None:

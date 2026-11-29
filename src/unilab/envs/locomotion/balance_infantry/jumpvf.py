@@ -293,15 +293,21 @@ class BalanceRewardConfig:
     # ── 跳跃命令 ──────────────────────────────
     jump_stand_height: float = 0.2   # 旧字段；仅当 jump_stand_height_range 未设置时作退化默认
     jump_stand_height_range: tuple[float, float] = (0.20, 0.30)  # 进入跳跃时高度目标重采样区间 [lo, hi]
+    # 发跳命令时是否把高度目标重采样/夹进 jump_stand_height_range。
+    # False（默认）= 不再重采样：高度命令完全由 commands.height_limit 决定，
+    #   此时必须保证 height_limit 上界 ≤ jump_enter_height_range 上界，
+    #   否则机器人站着的高度就在进入窗口之上，永远蹲不进窗口、jump_in_progress 不触发。
+    # True = 保留旧行为（越界的高度目标重采样进该区间），留作切回。
+    jump_resample_height_on_entry: bool = False
     jump_crouch_height: float = 0.20   # 跳跃蹲伏/收腿高度（m）
     jump_launch_height: float = 0.25   # 跳跃蹬地高度（m），超过此高度不罚 base_height
     jump_exit_time_scale: float = 1.3   # 跳跃退出时间缩放
     jump_min_duration_s: float = 0.20   # 跳跃最小持续时间 (s)
     jump_tuck_start_time_offset_s: float = 0.05   # 收腿阶段起始时间偏移 (s)
     jump_tuck_wheel_air_margin: float = 0.03   # 收腿阶段轮子离地余量 (m)
-    jump_cooldown_s: float = 1.5   # 跳跃退出后冷却时间 (s)，华南虎 1.5s
+    jump_cooldown_s: float = 0.5   # 落地/失败后等到这个时间再自动重发 cmd_jump（不等命令重采样）
     jump_min_episode_time_s: float = 3.0   # 最少 episode 时间后才允许触发跳跃 (s)，华南虎 3.0
-    jump_require_tracking: bool = True     # 是否要求速度/高度已跟踪稳定才允许跳跃，华南虎 True
+    jump_require_tracking: bool = False    # 是否要求跟踪稳定才允许跳跃；False = 完全放开，只受 jump_cooldown_s 控制
     # ── leg_tuck 的离地门控（不是复旦原逻辑，属于本环境扩展）──
     # 门控 = jump_in_progress & ( (was_in_flight & vz > leg_tuck_reach_vz)
     #                             | (base_h > leg_tuck_high_h & vz > leg_tuck_high_vz) )
@@ -312,29 +318,20 @@ class BalanceRewardConfig:
     # （接触判定有 2 步去抖，那时 was_in_flight 还没置位）。
     leg_tuck_high_h: float = 0.31         # 高位判定：基座离地高度 (m)，站立≈0.297
     leg_tuck_high_vz: float = 0.40        # 高位判定同时要求的竖直速度 (m/s)
-    # ── 台阶地形专用收腿窗口（stair_leg_tuck）──
-    # 门控 = 台阶地形 & (后扫描点离地 − 前扫描点离地) > stair_leg_tuck_min_step
-    # 即前方地形比后方高出一级台阶。不看跳跃状态，纯几何触发。
-    stair_leg_tuck_min_step: float = 0.10  # 前后扫描点地形高差阈值 (m)
-    stair_leg_tuck_target: float = 0.17    # 目标腿长 (m)，低于/等于此值给满分
-    # 形状：单段线性（腿长 L 从大到小）
-    #   L >= soft_start → 0；L == target → 1；中间线性
-    # 用线性而不是 exp：实测最长腿长 0.361，exp 在伸直处已饱和，只剩常数偏置。
-    stair_leg_tuck_soft_start: float = 0.37  # 腿长高于此值完全不给分 (m)；实测最长腿长 0.361
-    jump_height_error_max: float = 0.04    # require_tracking 时高度误差上限 (m)，华南虎 0.04
+    # 发跳前是否也检查**高度**误差。默认 False：本任务不做高度跟踪
+    # （base_height / base_height_precise 权重都是 0），拿一个不受奖励约束的
+    # 高度目标去卡跳跃只会白白压掉跳跃频率。速度门控保留（保证带速起跳）。
+    jump_require_height_tracking: bool = False
+    jump_height_error_max: float = 0.04    # 仅 jump_require_height_tracking=True 时生效 (m)
     jump_lin_vel_error_max: float = 1.0    # require_tracking 时速度误差上限 (m/s)，华南虎 1.0
     jump_landing_penalty_ramp_s: float = 0.5  # 落地后惩罚线性恢复时间 (s)，0=瞬时恢复
-    # ── 跳跃 Assist（辅助速度） ──────────────────────────
-    jump_assist_enabled: bool = True          # 是否启用速度辅助
-    jump_assist_probability_start: float = 0.8  # curriculum scale=0 时的 assist 概率
-    jump_assist_probability_end: float = 0.0    # curriculum scale=1 时的 assist 概率
-    jump_assist_enabled_in_play: bool = True   # play 模式下是否也启用 assist（通常关掉评估真实能力）
-    # ── 华南虎风格：独立 probability + force_scale 双通道衰减 ──
-    jump_assist_decay_mode: str = "both"        # "probability" / "force" / "both" : 独立双通道衰减模式
-    jump_assist_force_scale_start: float = 1.0  # 力度衰减起始（1.0 = 全推力，force_scale 线性衰减）
-    jump_assist_force_scale_end: float = 0.0    # 力度衰减终点（0.0 = 无推力）
-    jump_assist_mode: str = "velocity"          # "velocity" 触发瞬间灌速度 / "accel" PUSH 每步灌加速度
     jump_height_play: float = 0.10               # play 模式 H 键跳跃高度 (m)
+    # ── 跳跃相关门控的口径（命令 vs 物理状态）──────────────
+    # False（默认）= 按 ``cmd_jump > 0.5`` 门控，即「命令切换」：命令脉冲触发跳跃，
+    #                跳完（落地/失败）清命令 + 冷却 ``jump_cooldown_s`` 秒。
+    # True          = 按物理状态 ``jump_in_progress`` 门控（复旦口径），
+    #                 留给需要「跳没跳只看接触」时切回。
+    jump_gate_by_state: bool = False
     body_corner_clearance_threshold: float = 0.08  # 角点离地 < 此值（m）开始惩罚
     wheel_air_margin: float = 0.10                # 轮底高于此值才开始给分（m），梯度集中在 10cm 以上
     wheel_air_full_height: float = 0.20           # 轮底达到此高度时奖励满 1.0（m）
@@ -679,8 +676,7 @@ STAIR_TERRAIN_TYPES: tuple[str, ...] = (
 )
 """台阶类地形：这些地形上要把 |vx| 抬离 0，速度太小冲不上去。
 
-hfield 版与 box geom 版都算：切换几何表示不应改变台阶相关的奖励门控
-（stair_leg_tuck）和速度下限。
+hfield 版与 box geom 版都算：切换几何表示不应改变台阶相关的速度下限。
 """
 
 
@@ -1646,6 +1642,8 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
             self._jump_cooldown[env_ids] = 0
         if hasattr(self, '_jump_extend_timer'):
             self._jump_extend_timer[env_ids] = 0
+        # play 侧跳完冷却：reset 后清零，避免新 episode 开局就在冷却里
+        self._play_jump_cooldown_left = 0
 
         obs, info = super().reset(env_ids)
 
@@ -2341,60 +2339,6 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         xy = np.stack([world_x, world_y], axis=-1)
         return np.asarray(sampler.sample_height(xy), dtype=dtype), base_pos
 
-    def _scan_pair_above_ground(self) -> tuple[np.ndarray | None, np.ndarray | None]:
-        """前后两个扫描点相对基座的高度（含 ``+0.141*up_z``，口径同 ``base_height_above_ground``）。
-
-        取 y 最接近 0 的那一行、x 最接近 ``+0.2``（前）和 ``-0.2``（后）的两列。
-        注意返回值越大表示该点地形**越低**。
-
-        Returns:
-            ``(front_above (N,), back_above (N,))``；采样器未就绪时 ``(None, None)``。
-        """
-        sampled = self._surface_height_at_scan_points()
-        if sampled is None:
-            return None, None
-        surface, base_pos = sampled
-        dtype = get_global_dtype()
-        offsets = self._height_scan_offsets
-        xs = np.asarray(self._cfg.terrain_scan.measured_points_x, dtype=np.float64)
-        ys = np.asarray(self._cfg.terrain_scan.measured_points_y, dtype=np.float64)
-        j = int(np.argmin(np.abs(ys)))
-        i_front = int(np.argmin(np.abs(xs - 0.2)))
-        i_back = int(np.argmin(np.abs(xs + 0.2)))
-        idx_front = i_front * len(ys) + j
-        idx_back = i_back * len(ys) + j
-        up_z = np.asarray(self.get_upvector(), dtype=dtype)[:, 2]
-        hip = 0.141 * up_z
-        front = np.asarray(base_pos[:, 2] - surface[:, idx_front] + hip, dtype=dtype)
-        back = np.asarray(base_pos[:, 2] - surface[:, idx_back] + hip, dtype=dtype)
-        return front, back
-
-    def _stair_terrain_mask(self) -> np.ndarray:
-        """每个 env 是否落在台阶地形上（``STAIR_TERRAIN_TYPES``）。"""
-        spawn = getattr(self, "_spawn", None)
-        cols = getattr(spawn, "type_cols", None)
-        if cols is None:
-            return np.zeros(self._num_envs, dtype=bool)
-        stair_cols = getattr(self, "_stair_type_cols", None)
-        if stair_cols is None:
-            names = getattr(spawn, "_terrain_type_names", ())
-            stair_cols = np.asarray(
-                [i for i, n in enumerate(names) if n in STAIR_TERRAIN_TYPES], dtype=np.int64
-            )
-            self._stair_type_cols = stair_cols
-        if stair_cols.size == 0:
-            return np.zeros(self._num_envs, dtype=bool)
-        return np.asarray(np.isin(np.asarray(cols), stair_cols), dtype=bool)
-
-    def _jump_blocked_terrain_mask(self) -> np.ndarray:
-        """跳跃受限地形掩码（缓存）。
-
-        历史用途：台阶 env 禁止进入跳跃。现已取消地形否决——台阶与平地同权，
-        因此本方法恒返回全 False，只为保留调用点/调试语义；需要台阶掩码请用
-        ``_stair_terrain_mask()``。
-        """
-        return np.zeros(self._num_envs, dtype=bool)
-
     def _vmc_obs_columns(self, info: dict, noisy: bool = True) -> list[np.ndarray]:
         """VMC 观测列: 角度 (θ, θ̇) + 腿长 (L₀, L̇₀)。
 
@@ -2460,7 +2404,7 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
             # ——速度追踪奖励（复旦风格） ——————————————————
             "tracking_lin_vel": self._reward_tracking_lin_vel,
             "tracking_ang_vel": self._reward_tracking_ang_vel,
-            "tracking_lin_vel_precise": self._reward_tracking_lin_vel_precise,
+            "tracking_lin_vel_enhance": self._reward_tracking_lin_vel_enhance,
             "tracking_lin_vel_quad": self._reward_tracking_lin_vel_quad,
             "tracking_ang_vel_precise": self._reward_tracking_ang_vel_precise,
             "tracking_ang_vel_quad": self._reward_tracking_ang_vel_quad,
@@ -2495,7 +2439,6 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
             "air_wheel_penalty": self._reward_air_wheel_penalty,
             "landing_bonus": self._reward_landing_bonus,
             "leg_tuck": self._reward_leg_tuck,
-            "stair_leg_tuck": self._reward_stair_leg_tuck,
             "takeoff_extend": self._reward_takeoff_extend,
             "base_height_flight": self._reward_base_height_flight,
             "jump_vz": self._reward_jump_vz,
@@ -2601,20 +2544,47 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         return raw
 
     def _reward_lin_vel_z(self, ctx: RewardContext) -> np.ndarray:
+        """向下速度惩罚；跳跃回合内豁免。
+
+        门控口径由 ``reward_config.jump_gate_by_state`` 选择（默认 True）：
+
+        - True  → 按物理状态 ``jump_in_progress`` 豁免，对齐复旦「跳没跳只看接触」。
+          好处：``cmd_jump`` 长期为 1 时，没在跳的时候该惩罚照常生效。
+        - False → 退回旧行为，按 ``cmd_jump > 0.5`` 豁免（切回的接口）。
+        """
         vz = ctx.linvel[:, 2]
         dtype = get_global_dtype()
-        cmd_jump = np.asarray(ctx.info.get("commands", np.zeros((ctx.num_envs, 5), dtype=dtype))[:, 4], dtype=dtype)
-        is_jumping = cmd_jump > 0.5
         reward = np.square(np.clip(vz, None, 0.0))
-        reward = np.where(is_jumping, 0.0, reward).astype(dtype)
-        return reward
+        gate = self._jump_gate_mask(ctx.info)
+        return np.where(gate, 0.0, reward).astype(dtype)
+
+    def _jump_gate_mask(self, info: dict) -> np.ndarray:
+        """跳跃门控掩码：True = 处于跳跃中（这些项应豁免/反门控）。
+
+        ``jump_gate_by_state=True``（默认，复旦口径）用物理状态
+        ``jump_in_progress``；``False`` 退回按 ``cmd_jump > 0.5`` 判定。
+        """
+        dtype = get_global_dtype()
+        rc = self._cfg.reward_config
+        if bool(getattr(rc, "jump_gate_by_state", True)):
+            return np.asarray(
+                info.get("jump_in_progress", np.zeros(self._num_envs, dtype=bool)), dtype=bool
+            )
+        cmds = info.get("commands")
+        if cmds is None:
+            return np.zeros(self._num_envs, dtype=bool)
+        cmds = np.asarray(cmds, dtype=dtype)
+        if cmds.ndim != 2 or cmds.shape[1] < 5:
+            return np.zeros(self._num_envs, dtype=bool)
+        return cmds[:, 4] > 0.5
 
     def _reward_base_height(self, ctx: RewardContext) -> np.ndarray:
         """机身高度跟踪，奖励式：raw = 1 - (err/σ)²，配正权重。
 
         形状与旧的惩罚式 ``(err/σ)²`` 完全相同（同一个抛物线，只是整体上移 1），
         所以梯度不变；差别只在于误差 0 处给满额、超出 σ 后继续变负（不裁剪）。
-        跳跃窗口内给满分 1.0，否则起跳会让这项从满分掉到 0，等于按步抽税。
+        门控（按需求）：**只在非跳跃模式下生效**。``jump_in_progress`` 为真时输出 0，
+        既不奖励也不惩罚——跳跃高度由 ``base_height_flight`` 单独负责，两者不重叠。
         """
         rc = self._cfg.reward_config
         sigma = float(getattr(rc, "base_height_sigma", 0.10))
@@ -2624,8 +2594,10 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         err = actual_height - target_height
         raw = 1.0 - np.square(err / sigma)
 
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        raw = np.where(jump_in_progress, 1.0, raw)
+        # 只在「没有跳跃命令」时生效：cmd_jump > 0.5 期间输出 0，
+        # 高度交给 base_height_flight（离地高度），两者不重叠。
+        jump_mask = self._jump_gate_mask(ctx.info)
+        raw = np.where(jump_mask, 0.0, raw)
         return np.asarray(raw, dtype=get_global_dtype())
 
     def _reward_base_height_precise(self, ctx: RewardContext) -> np.ndarray:
@@ -2654,8 +2626,9 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         vz_thr = float(getattr(rc, "vz_threshold", 0.15))
         world_z_vel = ctx.linvel[:, 2]
-        released = jump_in_progress & (was_in_flight | (world_z_vel > vz_thr))
-        phi = np.where(released, 1.0, phi)
+        # 只在非跳跃模式下生效：口径同 base_height，按 cmd_jump 判，不看离地。
+        jump_mask = self._jump_gate_mask(ctx.info)
+        phi = np.where(jump_mask, 0.0, phi)
         return np.asarray(phi, dtype=get_global_dtype())
 
     def _reward_body_corner_clearance(self, ctx: RewardContext) -> np.ndarray:
@@ -2724,13 +2697,13 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         raw = np.exp(-ang_vel_error / sigma)
         return np.asarray(raw, dtype=get_global_dtype())
 
-    def _reward_tracking_lin_vel_precise(self, ctx: RewardContext) -> np.ndarray:
-        """精度加强版线速度追踪：σ = 原 σ / 10，对微小误差更敏感。
+    def _reward_tracking_lin_vel_enhance(self, ctx: RewardContext) -> np.ndarray:
+        """复旦 `tracking_lin_vel_enhance` 原式：`(exp(-err²/σ/10) - 1) * 2`，值域 [-2, 0]。
 
-        符号约定：本仓库的惩罚项一律「raw ≥ 0 + 负权重」，所以这里返回
-        （1 - exp(-err²/(σ/10))）* 2，恒 ≥ 0，误差小 → 0，误差大 → 2。
-        数值上等价于复旦 `tracking_lin_vel_enhance = (exp(-err²/(σ/10)) - 1) * 2`
-        配 **正** 权重 1.0：两边都是 1.0 份 → 最大 -2.0。
+        err² 的除数是 σ*10（σ=0.25 → σ_eff=2.5），比主项 `exp(-err²/σ)` 宽 10 倍。
+        这正是它解决「高斯核远处梯度消失、而一堆惩罚项始终在奖励别动」的手法：
+        平移后的核在任意大的误差下仍保留梯度，过零点从 0.30 m/s 推到 0.70 m/s。
+        符号与 `tracking_lin_vel` 相反，故 yaml 用 **正** 权重（复旦同款 1.0）。
         """
         commands = ctx.info["commands"]
         vx = ctx.info["body_vx"]
@@ -2738,9 +2711,15 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         cos_pitch = np.cos(np.arcsin(np.clip(gravity_body[:, 0], -1.0, 1.0)))
         vx_horiz = vx * cos_pitch
         lin_vel_error = np.square(commands[:, 0] - vx_horiz)
-        sigma_base = (ctx.tracking_sigma_lin if ctx.tracking_sigma_lin is not None else ctx.tracking_sigma) / 10.0
-        sigma = np.maximum(0.25 * 0.25, sigma_base * np.square(commands[:, 0])) if ctx.tracking_sigma_dynamic else sigma_base
-        raw = (1.0 - np.exp(-lin_vel_error / sigma)) * 2.0
+        sigma_base = (
+            ctx.tracking_sigma_lin if ctx.tracking_sigma_lin is not None else ctx.tracking_sigma
+        ) * 10.0
+        sigma = (
+            np.maximum(0.25 * 0.25 * 10.0, sigma_base * np.square(commands[:, 0]))
+            if ctx.tracking_sigma_dynamic
+            else sigma_base
+        )
+        raw = (np.exp(-lin_vel_error / sigma) - 1.0) * 2.0
         return np.asarray(raw, dtype=get_global_dtype())
 
     def _reward_tracking_lin_vel_quad(self, ctx: RewardContext) -> np.ndarray:
@@ -2768,10 +2747,13 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
     def _reward_tracking_ang_vel_precise(self, ctx: RewardContext) -> np.ndarray:
         """精度加强版角速度追踪，惩罚式：raw = 1 - exp(-err²/(σ/10))，配负权重。
 
-        与 `_reward_tracking_lin_vel_precise` 同一套符号约定（raw ≥ 0 + 负权重）：
+        与 `_reward_tracking_lin_vel_quad` 同一套符号约定（raw ≥ 0 + 负权重）：
         误差 0 → 0，误差大 → 1（由负权重施加惩罚）。
         注意这不是 `exp()` 那版的数值等价改写，而是把"跟得准给奖励"改成"跟不准才扣分"，
         两者相差一个常数项。
+        注意 σ：本函数仍是旧的 σ/10（更陡），而 Fudan `tracking_ang_vel_enhance` 用 σ*10；
+        当前任务 yaml 该项权重为 0（未启用），若启用需先按 `_reward_tracking_lin_vel_enhance`
+        的方式改成 σ*10 才是复旦原式。
         """
         commands = ctx.info["commands"]
         ang_vel_error = np.square(commands[:, 2] - ctx.gyro[:, 2])
@@ -2994,54 +2976,37 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
     # ── J. 跳跃奖励（复旦风格：基于接触滤波）──────────────────
 
     def _reward_encourage_jump(self, ctx: RewardContext) -> np.ndarray:
-        """Detect jump landing via flight→ground transition, reward accumulated air time.
+        """复旦原式：落地按腾空时长结算 + 每步 0.15·max(0, vz)。
 
-        jump_in_progress gating: only active in jump episodes.
+        Fudan ``legged_robot.py:1729`` 原样搬过来：
 
-        Two parts:
-          1. Landing bonus: (accumulated_air_time - 5e-5) * 0.15, only on first-contact step
-          2. Upward velocity bonus: max(0, vz) * 0.15, every step
+            first_contact = (base_air_time > 0) & ~was_in_flight
+            base_air_time += dt * clip(root_z, 0, 0.50)
+            rew  = (base_air_time - 5e-5) * first_contact * 0.15
+            rew += max(0, vz) * 0.15
+            base_air_time *= ~was_in_flight          # 落地即清零
+
+        与旧实现的差别（对齐复旦）：
+        1. 不再用 ``jump_in_progress`` 门控 —— 复旦只看 ``was_in_flight``；
+        2. 累积用**世界 z**（``base_z``），不是"离地高度"：复旦用 root_states[:,2]；
+        3. 上升速度项回到铰链 ``max(0, vz)``，并补上 0.15 系数（旧实现漏乘且改成 tanh）；
+        4. 清零方式改为 ``*= ~was_in_flight``（落地那步先结算再清零）。
         """
         dtype = get_global_dtype()
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        # 高度必须相对地面：base_z 是世界 z，坑/坡上整体平移，空中累积时长会被清零。
-        base_z = np.asarray(ctx.info.get("base_height_above_ground", np.zeros(ctx.num_envs)), dtype=dtype)
-        world_z_vel = ctx.linvel[:, 2]
+        base_z = np.asarray(ctx.info.get("base_z", np.zeros(ctx.num_envs)), dtype=dtype)
+        world_z_vel = np.asarray(ctx.linvel[:, 2], dtype=dtype)
 
-        # Landing detection: was in flight last step, now on ground
-        was_in_flight_prev = getattr(self, "_was_in_flight_prev", np.zeros(ctx.num_envs, dtype=bool))
-        first_contact = was_in_flight_prev & (~was_in_flight)
+        first_contact = (self._base_air_time > 0.0) & (~was_in_flight)
+        self._base_air_time = self._base_air_time + self._cfg.ctrl_dt * np.clip(base_z, 0.0, 0.50)
 
-        # Accumulate air time only while in flight (clip z to avoid huge values from spawn)
-        flight_mask = (jump_in_progress & was_in_flight).astype(dtype)
-        self._base_air_time += self._cfg.ctrl_dt * np.clip(base_z, 0.0, 0.50) * flight_mask
-
-        # On landing: store accumulated air time, then reset
-        if np.any(first_contact):
-            self._landing_air_time[first_contact] = self._base_air_time[first_contact].copy()
-            self._base_air_time[first_contact] = 0.0
-
-        # 复旦原版：落地结算 + 0.15·max(0, vz)，没有向下速度惩罚
-        rew = (self._landing_air_time - 5e-5) * first_contact.astype(dtype) * 0.15
-        # 上升速度项：把铰链 max(0, vz) 换成 tanh（本环境扩展，非复旦原逻辑）。
-        # 铰链在 vz<=0 处值与梯度**同时为 0**，机器人"还没起跳"时这项给不出任何梯度
-        # （实测 vz_up|J=0.029 → 贡献仅 0.0087/步，而 tracking_lin_vel 是 1.13/步）。
-        # tanh(k·vz) 的三个性质正好对上需求：
-        #   1) vz=0 处斜率最大 = k        → "0 位置也有梯度"
-        #   2) 值域夹在 [-0.2, 1]          → 有界，权重再大也会饱和，不会过冲
-        #   3) vz<0 一侧只轻罚到 -0.2      → 不惩罚起跳后必要的落地下沉
-        # k=2：拐点落在 vz≈1.0~1.5（一次真跳的物理上限），
-        #      vz<0.5 区间梯度都比铰链(0.3)强，vz>0.8 才开始饱和 → 不会抑制"蹬更狠"。
-        #      k 取 5 会太早饱和（vz=0.3 就顶满），机器人到 0.3 m/s 就不想再加速了。
-        vz_term = np.maximum(np.tanh(2.0 * world_z_vel), -0.2)
-        rew += vz_term * jump_in_progress.astype(dtype)
+        rew = (self._base_air_time - 5e-5) * first_contact.astype(dtype) * 0.15
+        rew = rew + np.maximum(world_z_vel, 0.0) * 0.15
+        self._base_air_time = self._base_air_time * (~was_in_flight).astype(dtype)
 
         ctx.info["landing_jump"] = first_contact.copy()
-        ctx.info["landing_air_time"] = self._landing_air_time.copy()
+        ctx.info["landing_air_time"] = np.where(first_contact, rew, 0.0).astype(dtype)
         ctx.info["base_air_time"] = self._base_air_time.copy()
-
-        # Save for next-step transition detection
         self._was_in_flight_prev = was_in_flight.copy()
 
         return np.asarray(rew, dtype=dtype)
@@ -3096,24 +3061,14 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         crash = jump_in_progress & (~was_in_flight) & (base_contact > 1.0)
         return np.asarray(crash.astype(dtype), dtype=dtype)
     def _reward_jump_failure(self, ctx: RewardContext) -> np.ndarray:
-        """cmd_jump=1 + base_z > 0.25 + z_vel < vz_threshold 持续 0.5s → 1.0 原始惩罚（通过 YAML 权重转为负）。"""
-        dtype = get_global_dtype()
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        base_z = np.asarray(ctx.info.get("base_z", np.zeros(ctx.num_envs)), dtype=dtype)
-        world_z_vel = ctx.linvel[:, 2]
-        if not hasattr(self, '_jump_extend_timer'):
-            self._jump_extend_timer = np.zeros(ctx.num_envs, dtype=np.int32)
-        extended = (base_z > 0.25) & jump_in_progress
-        no_vz = world_z_vel < float(getattr(self._cfg.reward_config, "vz_threshold", 0.15))
-        in_failure_zone = extended & no_vz & (~was_in_flight)
-        self._jump_extend_timer += 1
-        self._jump_extend_timer[~in_failure_zone] = 0
-        fail_timeout = max(int(round(0.5 / float(self._cfg.ctrl_dt))), 1)
-        jump_failure = self._jump_extend_timer >= fail_timeout
-        self._jump_extend_timer[jump_failure] = 0
-        ctx.info["jump_failure"] = jump_failure.copy()
-        return np.asarray(1.0 * jump_failure.astype(dtype), dtype=dtype)
+        """蹬腿但没离地（0.5 s）当步给 1.0，配负权重。
+
+        判定由 ``_update_jump_state`` 每步计算并写 ``info["jump_failure"]``；
+        这里只读，保证 0 权重时命令清零逻辑仍然生效。
+        """
+        return np.asarray(
+            ctx.info.get("jump_failure", np.zeros(ctx.num_envs, dtype=bool)), dtype=get_global_dtype()
+        )
 
     def _reward_air_time(self, ctx: RewardContext) -> np.ndarray:
         """空中时间累积积分：base_air_time += dt * was_in_flight，每步返回累积值。Fudan exact copy."""
@@ -3132,24 +3087,23 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         return np.zeros(ctx.num_envs, dtype=get_global_dtype())
 
     def _reward_line_z(self, ctx: RewardContext) -> np.ndarray:
-        """空中上升 z 速度越大越好。jump_in_progress & was_in_flight gate."""
+        """复旦原式：``(vz > 0) * vz * was_in_flight``（去掉 jump_in_progress 门控）。"""
         dtype = get_global_dtype()
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        z_vel = ctx.linvel[:, 2]
-        rew = (z_vel > 0).astype(dtype) * z_vel * jump_in_progress.astype(dtype) * was_in_flight.astype(dtype)
+        z_vel = np.asarray(ctx.linvel[:, 2], dtype=dtype)
+        rew = (z_vel > 0).astype(dtype) * z_vel * was_in_flight.astype(dtype)
         return np.asarray(rew, dtype=dtype)
 
     def _reward_base_height_flight(self, ctx: RewardContext) -> np.ndarray:
-        """空中高度追踪奖励：目标高度 0.65m（相对地面）。jump_in_progress & was_in_flight gate."""
+        """复旦原式：``exp(-|root_z - 0.65| * 6) * was_in_flight``。
+
+        复旦用**世界 z**（``root_states[:,2]``）；旧实现为了兼容坑/坡改用"离地高度"，
+        形状与复旦不一致，这里按复旦回到世界 z。
+        """
         dtype = get_global_dtype()
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        # 用实际离地高度（base_height_above_ground），不用世界 z：坑底/坡面上 base_z 会整体平移，
-        # 绝对目标 0.65m 永远够不到。平地时两者只差地面高度（约 0.02m），几乎不变。
-        base_height = np.asarray(ctx.info.get("base_height_above_ground", np.zeros(ctx.num_envs)), dtype=dtype)
-        height_err = base_height - 0.65
-        rew = np.exp(-np.abs(height_err) * 6.0) * jump_in_progress.astype(dtype) * was_in_flight.astype(dtype)
+        base_z = np.asarray(ctx.info.get("base_z", np.zeros(ctx.num_envs)), dtype=dtype)
+        rew = np.exp(-np.abs(base_z - 0.65) * 6.0) * was_in_flight.astype(dtype)
         return np.asarray(rew, dtype=dtype)
 
     def _reward_nominal_state(self, ctx: RewardContext) -> np.ndarray:
@@ -3166,10 +3120,9 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
     # ── K. 原跳跃奖励（保留阶段相关奖励）──────────────────
 
     def _reward_flight(self, ctx: RewardContext) -> np.ndarray:
-        """空中就给 1。jump_in_progress & was_in_flight gate."""
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
+        """复旦原式：``was_in_flight`` 直接当奖励（去掉 jump_in_progress 门控）。"""
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
-        return (jump_in_progress & was_in_flight).astype(get_global_dtype())
+        return was_in_flight.astype(get_global_dtype())
 
     def _reward_air_wheel_penalty(self, ctx: RewardContext) -> np.ndarray:
         """空中轮子惩罚：惩罚轮子力矩（空中不该发力）。"""
@@ -3185,131 +3138,43 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         return np.asarray(landing_air_time * landing_jump.astype(get_global_dtype()), dtype=get_global_dtype())
 
     def _reward_takeoff_extend(self, ctx: RewardContext) -> np.ndarray:
-        """蹬地伸腿：contact & z_vel > vz_threshold → L₀→target（exp(-Σ|L₀-target|·decay)）。
+        """复旦原式：``exp(-Σ|L₀-target|·decay) * (任意地面接触 & vz > 0.15)``。
 
-        目标从 0.31 提到 0.37：站立稳态 L₀≈0.29，0.31 的峰值落在"站着"附近，本项对
-        "再蹬一点"没有梯度；0.37 顶到 L₀ 可达上限（实测约 0.36），于是整段蹬伸过程
-        都在加分，且**过伸不再被扣分**（旧目标 0.31 时 L₀>0.31 反而降分）。
-
-        形状：两腿误差和 → exp(-err·decay)，decay 默认 4.0 /m。
-        仅地面蹬地阶段生效，离地后自动停，与 leg_tuck 不冲突。
+        ``target = 0.31``（复旦硬编码），去掉 ``jump_in_progress`` 门控。
         """
         dtype = get_global_dtype()
         rc = self._cfg.reward_config
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         contact_filt = np.asarray(ctx.info.get("contact_filt", np.zeros((ctx.num_envs, 2), dtype=bool)), dtype=bool)
         contact = contact_filt.any(axis=1) if contact_filt.ndim > 1 else contact_filt
-        z_vel = ctx.linvel[:, 2]
-
-        # Ground push-off: contact & vz 超过通用门控
-        takeoff_mask = jump_in_progress & contact & (z_vel > float(getattr(rc, "vz_threshold", 0.15)))
+        z_vel = np.asarray(ctx.linvel[:, 2], dtype=dtype)
+        vz_thr = float(getattr(rc, "vz_threshold", 0.15))
+        takeoff_mask = contact & (z_vel > vz_thr)
         if not np.any(takeoff_mask):
             return np.zeros(ctx.num_envs, dtype=dtype)
 
         leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
         leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
-
-        target_l0 = float(getattr(rc, "takeoff_extend_target_l0", 0.37))
+        target_l0 = float(getattr(rc, "takeoff_extend_target_l0", 0.31))
         decay = float(getattr(rc, "takeoff_extend_decay", 4.0))
         l0_err = np.abs(leg_l - target_l0) + np.abs(leg_r - target_l0)
-
-        raw = np.exp(-l0_err * decay)
-        return np.asarray(takeoff_mask.astype(dtype) * raw, dtype=dtype)
+        return np.asarray(takeoff_mask.astype(dtype) * np.exp(-l0_err * decay), dtype=dtype)
 
     def _reward_leg_tuck(self, ctx: RewardContext) -> np.ndarray:
-        """**跳跃**收腿奖励（不是 stair_leg_tuck）：L₀→0.17 (exp(-err * leg_tuck_decay(4.0)))。
+        """复旦原式：``exp(-Σ|L₀ - 0.16| * 4) * was_in_flight``。
 
-        门控 = jump_in_progress & was_in_flight & rising，其中
-        ``rising = vz > leg_tuck_reach_vz(0.20)``。**只认真正离地**。
-
-        原先还有一条"起跳窗口"地面路 ``base_h > leg_tuck_reach_height``，已移除：
-        站立 base_h≈0.312 高于该阈值 0.30，那条路在站立时恒成立，门控退化成
-        "只要 vz>0.2"就结算。[tuck-gate] 实测仅向上=213 / 仅离地=17，即 97% 的分
-        来自地面，且这时 L0 均值 0.307（腿根本没收回来）。现在这笔分只在
-        ``was_in_flight``（接触力两步去抖）为真时结算。
-
-        ``rising`` 保留：``was_in_flight`` 只看接触力，不含速度，从台阶/坑沿掉
-        下去时它也为真；不加方向约束，下落段同样按收腿计分，等于奖励"掉下来"。
-
-        decay 保持复旦原值 4（可通过 reward.leg_tuck_decay 调）。注意 err 是**两腿误差之和**，
-        L0=0.31 时 err=0.28 → raw≈0.33。加大 decay 会减少"直腿白给分"，但同时削弱收腿梯度
-        （decay=4 → 值0.33/梯度-2.6 per m；decay=10 → 值0.06/梯度-1.2），二者不可兼得。
+        对齐复旦后只剩这一条结算路：
+        - 目标腿长 0.16（旧实现 0.17）；
+        - 门控只有 ``was_in_flight``，不再要 ``jump_in_progress``，也不再有
+          "高位 & vz 快"的第二条地面结算路（复旦没有）。
         """
         dtype = get_global_dtype()
-        jump_in_progress = np.asarray(ctx.info.get("jump_in_progress", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         was_in_flight = np.asarray(ctx.info.get("was_in_flight", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool)
         leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
         leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
-
-        # 这两个参数是 BalanceRewardConfig 的字段（yaml 的 reward: 段），不在 env cfg 上。
-        _rc = self._cfg.reward_config
-        reach_vz = float(getattr(_rc, "leg_tuck_reach_vz", 0.20))
-        decay = float(getattr(_rc, "leg_tuck_decay", 4.0))
-        reach_h = float(getattr(_rc, "leg_tuck_high_h", 0.31))
-        high_vz = float(getattr(_rc, "leg_tuck_high_vz", 0.40))
-        vz = np.asarray(ctx.linvel[:, 2], dtype=dtype)
-        rising = vz > reach_vz
-        base_h = np.asarray(
-            ctx.info.get("base_height_above_ground", np.zeros(ctx.num_envs, dtype=dtype)),
-            dtype=dtype,
-        )
-
-        leg_tuck_err = np.abs(leg_l - 0.17) + np.abs(leg_r - 0.17)
-        # 两条结算路，都要求 jump_in_progress：
-        #   ① 已离地 & 仍在上升（原路径）
-        #   ② 高位 & 上升快（不要求 was_in_flight —— 接触判定有 2 步去抖，
-        #      起跳瞬间 was_in_flight 仍为 False，会被 ① 漏掉；这里用
-        #      「基座已高于 leg_tuck_high_h（站立≈0.297）+ vz 够快」判定确实起跳了）
-        high_fast = (base_h > reach_h) & (vz > high_vz)
-        active = jump_in_progress & ((was_in_flight & rising) | high_fast)
-        # 形状 exp(-err*decay)：decay 由 reward.leg_tuck_decay 配置（默认 4）。
-        # 复旦原值 4 的曲线在腿长可观测区间（0.177~0.361）内几乎不衰减，见 docstring。
-        raw = np.exp(-leg_tuck_err * decay) * active.astype(dtype)
+        decay = float(getattr(self._cfg.reward_config, "leg_tuck_decay", 4.0))
+        leg_tuck_err = np.abs(leg_l - 0.16) + np.abs(leg_r - 0.16)
+        raw = np.exp(-leg_tuck_err * decay) * was_in_flight.astype(dtype)
         return np.asarray(raw, dtype=dtype)
-
-    def _reward_stair_leg_tuck(self, ctx: RewardContext) -> np.ndarray:
-        """台阶地形专用收腿奖励：前方比后方高出一级台阶时把腿收起来。
-
-        与 ``leg_tuck`` 完全独立（新开一项，不并入原奖励）。触发条件只有几何，
-        不看跳跃状态：
-
-        ``门控 = 台阶地形 & (scan_back_above − scan_front_above > stair_leg_tuck_min_step)``
-
-        注意 ``scan_*_above`` 是"基座离地高度"，数值越大表示该点地形**越低**，
-        所以"前方地形更高"写成 ``back − front > 阈值``。
-
-        形状：单段线性，两腿取平均（不是 exp 连乘）。
-
-        ``raw = clip((soft_start − L₀) / (soft_start − target), 0, 1)``
-
-        为什么不用 ``leg_tuck`` 的 ``exp(-err*4)``：实测**最长腿长 0.361 m**，
-        完全伸直时 exp 只剩 ``exp(-4*0.19) ≈ 0.47`` 的两腿连乘值 0.22，几乎是个
-        常数偏置，梯度也饱和。``soft_start`` 贴在最长腿长上（0.37），曲线全部落在
-        可达区间内，斜率恒为 ``1/(0.37−0.17) = 5.0 /m``。
-        """
-        dtype = get_global_dtype()
-        rc = self._cfg.reward_config
-        on_stair = np.asarray(
-            ctx.info.get("on_stair_terrain", np.zeros(ctx.num_envs, dtype=bool)), dtype=bool
-        )
-        front = np.asarray(
-            ctx.info.get("scan_front_above", np.zeros(ctx.num_envs, dtype=dtype)), dtype=dtype
-        )
-        back = np.asarray(
-            ctx.info.get("scan_back_above", np.zeros(ctx.num_envs, dtype=dtype)), dtype=dtype
-        )
-        min_step = float(getattr(rc, "stair_leg_tuck_min_step", 0.10))
-        target = float(getattr(rc, "stair_leg_tuck_target", 0.17))
-        soft = float(getattr(rc, "stair_leg_tuck_soft_start", 0.37))
-        active = on_stair & ((back - front) > min_step)
-        leg_l = np.asarray(ctx.info["leg_l"], dtype=dtype)
-        leg_r = np.asarray(ctx.info["leg_r"], dtype=dtype)
-
-        span = max(soft - target, 1e-6)
-        shape_l = np.clip((soft - leg_l) / span, 0.0, 1.0)
-        shape_r = np.clip((soft - leg_r) / span, 0.0, 1.0)
-        raw = 0.5 * (shape_l + shape_r)
-        return np.asarray(raw * active.astype(dtype), dtype=dtype)
 
     def _reward_jump_vz(self, ctx: RewardContext) -> np.ndarray:
         """(removed - no state machine in Fudan-style jump)"""
@@ -3462,6 +3327,14 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
     # commands 刷新
     # -----------------------------------------------------------------
 
+    def _jump_cooldown_steps(self) -> int:
+        """跳完冷却的控制步数（``jump_cooldown_s / ctrl_dt``，至少 1 步）。"""
+        return max(
+            int(round(float(getattr(self._cfg.reward_config, "jump_cooldown_s", 1.0))
+                      / float(self._cfg.ctrl_dt))),
+            1,
+        )
+
     def _update_commands(self, info: dict) -> None:
         """标准项目写法：初始化 + 按 resampling_time 周期性刷新命令。
 
@@ -3476,14 +3349,21 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
             # 从而实现“按一次只跳一次”。
             _cmds = info.get("commands")
             if _cmds is not None and _cmds.shape[1] >= 5:
+                # 训练口径：cmd_jump 恒 1（训练侧全部 env 都带 jump 命令）。
+                # H 键脉冲只负责"按一次跳一次"：有脉冲时按脉冲递减，走完进冷却。
+                # 这里不能把 cmd_jump 清零，否则 play 会喂进训练中不存在的
+                # "cmd_jump=0 + 站立高度目标"组合，策略表现为不蹬伸、直接蹲下去。
                 _left = int(getattr(self, "_play_jump_steps", 0))
+                _cmds[:, 4] = 1.0
                 if _left > 0:
                     # 起跳边沿：与训练保持一致，把越界的高度目标夹回 jump_stand_height_range。
                     # 训练在发出跳跃命令时会把 commands[:,3] 重采样进该区间；play 若不照做，
                     # 策略就会在"cmd_jump=1 但高度目标 0.35+"这种训练中不存在的组合下起跳，
                     # 表现为不蹲、不收腿。
                     _edge = _cmds[:, 4] < 0.5
-                    if np.any(_edge):
+                    if np.any(_edge) and bool(
+                        getattr(self._cfg.reward_config, "jump_resample_height_on_entry", False)
+                    ):
                         _jr = getattr(self._cfg.reward_config, "jump_stand_height_range", None)
                         if _jr is None:
                             _s = float(getattr(self._cfg.reward_config, "jump_stand_height", 0.2))
@@ -3492,8 +3372,16 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
                         _cmds[_edge, 3] = np.clip(_cmds[_edge, 3], _lo, _hi)
                     _cmds[:, 4] = 1.0
                     self._play_jump_steps = _left - 1
-                else:
+                    if self._play_jump_steps == 0:
+                        # 脉冲走完 → 进入冷却（play 侧独立计数，不依赖 landing 判定）
+                        self._play_jump_cooldown_left = self._jump_cooldown_steps()
+                # 跳完冷却：脉冲结束后 jump_cooldown_s 内不再接受新的跳命令，
+                # 这样「命令切换」在 play 里也是按一次跳一次，不会连跳。
+                _cd_left = int(getattr(self, "_play_jump_cooldown_left", 0))
+                if _cd_left > 0:
                     _cmds[:, 4] = 0.0
+                    self._play_jump_steps = 0
+                    self._play_jump_cooldown_left = _cd_left - 1
                 # 台阶辅助：play 脚本每帧用 keyboard commander 覆盖 commands[:, :4]（含 height），
                 # 这里在覆盖之后重新叠加偏移，否则测得的高度抬升只能存活一帧。
                 _off = getattr(self, "_h_assist_offset", None)
@@ -3615,68 +3503,17 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
                 else:
                     default_height = float(self._cfg.reward_config.base_height_target)
                     height = np.full((num_resample, 1), default_height, dtype=dtype)
-                # 跳跃命令：按表现决定，高度误差<5cm & 速度误差<1.0 → jump=1
-                jump_enabled = bool(getattr(self._cfg.commands, "jump_enabled", True))
-                use_curriculum = getattr(self._cfg.commands, "jump_curriculum_enabled", True)
-                allow_jump = jump_enabled and (
-                    (not use_curriculum) or self._curriculum.jump_curriculum_enabled
-                )
-                jump_delay_steps = max(int(round(1.0 / float(self._cfg.ctrl_dt))), 1)
-
+                # 跳跃列在重采样时恒写 0：跳跃命令由下面的"落地后固定等待再发"统一发放，
+                # 不再依赖命令重采样（6 s）撞运气。
                 jump = np.zeros((num_resample, 1), dtype=dtype)
-                if allow_jump:
-                    resample_idx = np.where(resample_mask)[0]
-                    cd_ready = self._jump_cooldown[resample_idx] >= jump_delay_steps
-                    if np.any(cd_ready):
-                        ready_subset = resample_idx[cd_ready]
-                        body_h = np.asarray(info.get("base_height_above_ground", self.get_base_pos()[:, 2]), dtype=dtype)
-                        world_linvel = self.get_world_linvel()
-                        height_err = np.abs(body_h[ready_subset] - commands[ready_subset, 3])
-                        h_err_max = float(getattr(self._cfg.reward_config, "jump_height_error_max", 0.05))
-                        vel_err_max = float(getattr(self._cfg.reward_config, "jump_lin_vel_error_max", 1.0))
-                        vel_err = np.abs(world_linvel[ready_subset, 0] - commands[ready_subset, 0])
-                        qualified = (height_err < h_err_max) & (vel_err < vel_err_max)
-                        jump[cd_ready] = qualified.astype(dtype)[:, None]
-                        if np.any(qualified):
-                            # 进入跳跃：该 env 的高度目标重采样到 jump_stand_height_range。
-                            # 必须写 height 数组 —— 下面 new_cmd_5d 会整行覆盖 commands[row]，
-                            # 直接写 commands[:, 3] 会被那次覆盖抹掉（旧代码就是这样失效的）。
-                            _jr = getattr(self._cfg.reward_config, "jump_stand_height_range", None)
-                            if _jr is None:
-                                _jr = (float(getattr(self._cfg.reward_config, "jump_stand_height", 0.2)),) * 2
-                            _loc = np.where(cd_ready)[0][qualified]
-                            _lo, _hi = float(_jr[0]), float(_jr[1])
-                            # 判定对象是"进入跳跃前该 env 当前的高度任务"(commands[:,3])，
-                            # 不是上面刚随机出来的 height：已在 [_lo,_hi] 内的保持原值，
-                            # 只有越界的才重采样进区间，避免起跳瞬间无谓地拽一下高度命令。
-                            _h_cur = np.asarray(commands[ready_subset[qualified], 3], dtype=dtype).copy()
-                            _out = (_h_cur < _lo) | (_h_cur > _hi)
-                            if np.any(_out):
-                                _h_cur[_out] = np.asarray(
-                                    np.random.uniform(_lo, _hi, size=int(_out.sum())),
-                                    dtype=dtype,
-                                )
-                            height[_loc, 0] = _h_cur
 
                 new_cmd_5d = np.concatenate([new_cmd, height, jump], axis=1)
                 commands[resample_mask] = new_cmd_5d
 
-        self._jump_cooldown += 1  # 每步 +1
-
-        # landing → 清零 cmd_jump, 重设 cooldown
-        landing = np.asarray(info.get("landing_jump", np.zeros(n, dtype=bool)), dtype=bool)
-        # 只认“真落地”（连续离地 >= 5 步）；1~4 步的地面抖动既不重置 cooldown，
-        # 也不清跳命令，否则 cooldown 永远攒不到 jump_delay_steps，跳跃命令发不出来。
-        real_landing = landing & (self._air_last >= 5)
-        if np.any(real_landing):
-            self._jump_cooldown[real_landing] = 0
-            commands[real_landing, 4] = 0.0
-
-        # jump failure → 清零 cmd_jump, 重设 cooldown（腿伸直但不跳）
-        failure = np.asarray(info.get("jump_failure", np.zeros(n, dtype=bool)), dtype=bool)
-        if np.any(failure):
-            self._jump_cooldown[failure] = 0
-            commands[failure, 4] = 0.0
+        # ── 跳跃命令：恒为 1，不清零 ──
+        # 跳跃完全由 was_in_flight 上的物理奖励涌现；命令列只作为恒定输入。
+        # （要恢复"落地清 0 → 冷却 → 再发"，见 git 历史里的 _jump_flight/cooldown 版本。）
+        commands[:, 4] = 1.0
 
         # ── 台阶辅助（测距触发）：扫到即抬，每步增量应用 ──
         # commands 只在重采样/重置时整行改写，所以不能每步直接 +offset（会叠加到已抬高的值上）。
@@ -3693,7 +3530,15 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
                 self._h_assist_h_base[_moved] = _cur[_moved]
                 self._h_assist_baked[_moved] = 0.0
             _want = np.asarray(_off, dtype=dtype).copy()
-            _want[np.asarray(commands[:, 4], dtype=dtype) > 0.5] = 0.0   # 跳跃中不抬
+            # 跳跃中不抬台阶高度：门控口径由 jump_gate_by_state 选择（默认按物理状态，
+            # 否则 cmd_jump 长期为 1 会让台阶高度辅助永久失效）。
+            if bool(getattr(self._cfg.reward_config, "jump_gate_by_state", True)):
+                _jump_gate = np.asarray(
+                    info.get("jump_in_progress", np.zeros(n, dtype=bool)), dtype=bool
+                )
+            else:
+                _jump_gate = np.asarray(commands[:, 4], dtype=dtype) > 0.5
+            _want[_jump_gate] = 0.0
             _delta = _want - self._h_assist_baked
             if np.any(np.abs(_delta) > 1e-6):
                 _amax = float(np.asarray(self._cfg.commands.height_limit)[1])
@@ -3746,8 +3591,7 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         _enter_rng = getattr(self._cfg.reward_config, "jump_enter_height_range", (0.20, 0.30))
         enter_lo, enter_hi = float(_enter_rng[0]), float(_enter_rng[1])
         # 台阶地形照常进入跳跃（复旦没有地形否决）：只要 cmd_jump 到位且高度落进窗口，
-        # 台阶 env 也会置 _jump_entered，跳跃奖励（encourage_jump / leg_tuck /
-        # base_height_flight …）在台阶上与平地同权；stair_leg_tuck 另按台阶掩码独立生效。
+        # 台阶 env 也会置 _jump_entered，跳跃奖励在台阶上与平地同权。
         enter_now = (
             has_jump_cmd
             & (~self._jump_entered)
@@ -3760,6 +3604,23 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         info["jump_active"] = has_jump_cmd & self.was_in_flight
         info["jump_in_progress"] = has_jump_cmd & self._jump_entered
         info["commands"] = commands
+
+        # ── 跳跃失败（蹬腿但没离地）──
+        # 必须在这里算，不能只留在 _reward_jump_failure 里：那个奖励权重是 0，
+        # run_reward_dispatch 会 `if scale == 0: continue` 直接跳过，info 键根本写不进去，
+        # 于是 _update_commands 里的"失败清命令"永远不触发。
+        base_z_now = np.asarray(info.get("base_z", np.zeros(self._num_envs)), dtype=self._np_dtype)
+        vz_now = np.asarray(self.get_world_linvel()[:, 2], dtype=self._np_dtype)
+        no_vz = vz_now < float(getattr(self._cfg.reward_config, "vz_threshold", 0.15))
+        extended = (base_z_now > 0.25) & info["jump_in_progress"]
+        in_failure_zone = extended & no_vz & (~self.was_in_flight)
+        if not hasattr(self, "_jump_extend_timer"):
+            self._jump_extend_timer = np.zeros(self._num_envs, dtype=np.int32)
+        self._jump_extend_timer = np.where(in_failure_zone, self._jump_extend_timer + 1, 0).astype(np.int32)
+        fail_timeout = max(int(round(0.5 / float(self._cfg.ctrl_dt))), 1)
+        self._jump_failure_mask = self._jump_extend_timer >= fail_timeout
+        self._jump_extend_timer[self._jump_failure_mask] = 0
+        info["jump_failure"] = self._jump_failure_mask.copy()
 
     def _check_flight(self, sensors: dict, info: dict) -> None:
         """Fudan style exact copy of check_jump: simple wheel contact → was_in_flight.
@@ -4367,9 +4228,6 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         # （实测站立时 0.02 → 0.17，ratio 0.01 → 0.85）。
         wheel_ground_z = sensors["base_pos"][:, 2] - _scan_base
         base_height = _scan_base + 0.141 * sensors["upvector"][:, 2]
-        # 台阶地形专用：前/后扫描点的离地高度（含 hip 偏移，口径同 base_height_above_ground）
-        _front_above, _back_above = self._scan_pair_above_ground()
-        _stair_mask = self._stair_terrain_mask()
         body_corner_min_z = _scan_base - np.abs(g_body[:, 0]) * 0.28 - np.abs(g_body[:, 1]) * 0.14
         theta_err = np.maximum(np.abs(rw_theta - swing_target_theta), np.abs(lw_theta - swing_target_theta))
         info.update({
@@ -4377,17 +4235,6 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
             "base_z": sensors["base_pos"][:, 2],
             "base_height_above_ground": _scan_base + 0.141 * sensors["upvector"][:, 2],
             "wheel_ground_z": wheel_ground_z,
-            "scan_front_above": (
-                _front_above
-                if _front_above is not None
-                else np.zeros(self._num_envs, dtype=get_global_dtype())
-            ),
-            "scan_back_above": (
-                _back_above
-                if _back_above is not None
-                else np.zeros(self._num_envs, dtype=get_global_dtype())
-            ),
-            "on_stair_terrain": _stair_mask,
             "body_corner_min_z": body_corner_min_z,
             "theta_err": theta_err,
             "torques": kin["torques"],
@@ -4914,15 +4761,6 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
                 # box/hfield 值是"基座离地高度"，越大地形越低。
                 # 换成直观的地形高差：正 = 前面比后面高（要上台阶）。
                 _mid_tag += f"Δ前-后={_back_box - _front_box:+.3f}  "
-        _on_stair = np.asarray(
-            info.get("on_stair_terrain", np.zeros(self._num_envs, dtype=bool)), dtype=bool
-        )
-        _delta = np.asarray(
-            info.get("scan_back_above", np.zeros(self._num_envs)), dtype=np.float64
-        ) - np.asarray(info.get("scan_front_above", np.zeros(self._num_envs)), dtype=np.float64)
-        _tuck_min = float(getattr(self._cfg.reward_config, "stair_leg_tuck_min_step", 0.10))
-        _fire = _on_stair & (_delta > _tuck_min)
-        _mid_tag += f"stair={int(_on_stair.sum())} fire={int(_fire.sum())} Δmax={float(_delta.max()):+.3f}  "
         print(f"  [h]    base_h={base_h_mean:.3f}(abs:{base_z_mean:.3f})  {_mid_tag}h={h_mean:.3f}/tg={h_tg_mean:.3f}  |  L0=({vmc_l0_l:.3f},{vmc_l0_r:.3f})  roll_tgt=({tgt_l:.3f},{tgt_r:.3f})  |  assist={int(np.sum(getattr(self, '_h_assist_timer', np.zeros(self._num_envs, dtype=np.int32)) > 0))}  assist_hit={int(getattr(self, '_h_assist_last_hit', 0))}/{int(getattr(self, '_h_assist_last_terrain', 0))}(S{int(getattr(self, '_h_assist_last_hit_stair', 0))}/L{int(getattr(self, '_h_assist_last_hit_slope', 0))})  assist_end={_assist_end_mean:.3f}(n={_assist_end_n})")
         print(f"  [joint] jpos=({float(np.rad2deg(np.mean(self._debug_joint_pos[:, 0]))):+.1f},{float(np.rad2deg(np.mean(self._debug_joint_pos[:, 1]))):+.1f},{float(np.rad2deg(np.mean(self._debug_joint_pos[:, 2]))):+.1f},{float(np.rad2deg(np.mean(self._debug_joint_pos[:, 3]))):+.1f})°  tgt=({np.rad2deg(pol_lf):+.1f},{np.rad2deg(pol_rf):+.1f},{np.rad2deg(pol_lr):+.1f},{np.rad2deg(pol_rr):+.1f})°")
 
@@ -5066,11 +4904,19 @@ class BalanceInfantryJumpEnv(BalanceInfantryBaseEnv):
         commands_db = info.get("commands", np.zeros((self._num_envs, 5)))
         body_h_db = np.asarray(info.get("base_height_above_ground", np.zeros(self._num_envs)), dtype=get_global_dtype())
         world_linvel = self.get_world_linvel()
-        jump_delay = max(int(round(1.0 / float(self._cfg.ctrl_dt))), 1)
+        jump_delay = self._jump_cooldown_steps()
         cd_arr = getattr(self, '_jump_cooldown', np.zeros(self._num_envs, dtype=np.int32))
         cd_done = cd_arr >= jump_delay
-        h_ok = np.abs(body_h_db - commands_db[:, 3]) < float(getattr(self._cfg.reward_config, "jump_height_error_max", 0.05))
-        v_ok = np.abs(world_linvel[:, 0] - commands_db[:, 0]) < float(getattr(self._cfg.reward_config, "jump_lin_vel_error_max", 1.0))
+        _req = bool(getattr(self._cfg.reward_config, "jump_require_tracking", False))
+        _req_h = bool(getattr(self._cfg.reward_config, "jump_require_height_tracking", False))
+        h_ok = np.ones(self._num_envs, dtype=bool) if (not _req or not _req_h) else (
+            np.abs(body_h_db - commands_db[:, 3])
+            < float(getattr(self._cfg.reward_config, "jump_height_error_max", 0.05))
+        )
+        v_ok = np.ones(self._num_envs, dtype=bool) if not _req else (
+            np.abs(world_linvel[:, 0] - commands_db[:, 0])
+            < float(getattr(self._cfg.reward_config, "jump_lin_vel_error_max", 1.0))
+        )
         n_h_fail = int(np.sum(cd_done & ~h_ok))
         n_v_fail = int(np.sum(cd_done & h_ok & ~v_ok))
         n_ok_gate = int(np.sum(cd_done & h_ok & v_ok))
