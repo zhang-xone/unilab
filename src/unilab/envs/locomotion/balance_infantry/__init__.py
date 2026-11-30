@@ -8,3 +8,7 @@ from .joystick_power import (
     BalanceInfantryJoystickPowerCfg,
     BalanceInfantryJoystickPowerEnv,
 )
+from .joystick_rotation import (
+    BalanceInfantryJoystickRotationCfg,
+    BalanceInfantryJoystickRotationEnv,
+)

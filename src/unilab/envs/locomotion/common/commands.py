@@ -77,6 +77,13 @@ class Commands:
     """``reclaim`` 模式下每次成功晋级放宽的幅度 (m/s)，复旦取 0.05。"""
     cmd_curriculum_demote_step: float = 0.25
     """``reclaim`` 模式下每次失败收窄的幅度 (m/s)，复旦取 0.25。"""
+    cmd_curriculum_min_high: float = 1.0
+    """速度课程能收窄到的**最窄半幅** (m/s)，默认 1.0（即最窄 ``[-1.0, 1.0]``）。
+
+    升/降两侧都夹在 ``[cmd_curriculum_min_high, vel_limit]`` 内，所以失败再多也不会
+    把命令收成 ``±0.1`` 那种「站着不动也能过」的退化区间。设得比起始
+    ``initial_vel_range`` 更宽时自动按起始半幅封顶，避免一次失败反而把范围放开。
+    """
     # ── 指令分块：按 env 划分 normal / dash / spin 三种采样区间 ──
     # dash_rel_envs + spin_rel_envs 之和应 < 1；剩余比例走 normal。
     # 三者互斥分配，所以同一策略里样本配比可控，不再靠"大 yaw 顺手把 vx 清零"实现自转。
@@ -114,6 +121,36 @@ class Commands:
     spin_yaw_ranges: list[list[float]] = field(
         default_factory=lambda: [[3.5, 7.5], [-7.5, -3.5]]
     )
+    rotation_rel_envs: float = 0.0
+    """rotation 分块占比（0 = 关闭）：小陀螺平移。
+
+    平移命令给在**世界系**（固定方向 + 速率），同时用高 yaw 率强制车体自转。
+    因为 vx/vy 不是机体系分量，这个分块下不能用机体系比较速度，改用
+    ``rotation_*`` 系列奖励，并在分块内抑制 ``tracking_lin_vel*``。
+    dash / spin / rotation 三者互斥：``dash_rel_envs + spin_rel_envs +
+    rotation_rel_envs`` 应 < 1，剩余走 normal。
+    """
+    rotation_speed_range: list[float] = field(default_factory=lambda: [0.0, 0.75])
+    """rotation 分块的平移速率范围 (m/s)。方向在每个 env 内独立均匀采样，
+    ``vx = speed·cos(heading)``、``vy = speed·sin(heading)``。"""
+    rotation_yaw_ranges: list[list[float]] = field(
+        default_factory=lambda: [[-14.137, -6.283], [6.283, 14.137]]
+    )
+    """rotation 分块的 yaw 率区间 (rad/s)：1~2.25 圈/s。默认先 clip 进课程 yaw 范围。"""
+    rotation_yaw_ignore_curriculum: bool = False
+    """rotation 分块的 yaw 是否**绕过**课程范围，直接用 ``rotation_yaw_ranges``。
+
+    关（默认）：与其它分块一致，随课程从 ``initial_yaw_range`` 长起来。代价是课程
+    起步阶段 ``|yaw|`` 只有 ~1 rad/s，这个分块拿不到真正的自转数据，奖励里的航向项
+    基本是噪声。
+
+    开：这个分块从第一步就按 1~2.25 圈/s 转（华南虎 ``special_modes`` 的做法：
+    小陀螺分块一开始就是 ω 6.28~10.21）。其余分块仍走课程。
+    """
+    rotation_heading_deadzone: float = 0.10
+    """rotation 航向奖励的门控阈值 (m/s)：命令速率低于此值不计航向。"""
+    rotation_meas_deadzone: float = 0.05
+    """rotation 航向奖励的门控阈值 (m/s)：实测速率低于此值不计航向。"""
     height_limit: list[float] = field(default_factory=lambda: [0.28, 0.32])
     jumph_range: list[float] = field(default_factory=lambda: [0.0, 0.3])
     resampling_time: float = 0.0
@@ -139,6 +176,16 @@ class Commands:
     每个 env 的速度命令范围由各自的课程决定，各不相同。
     """
 
+    cmd_min_abs_vx_frac: float = 0.0
+    """**全地形**把 ``|vx|`` 抬离 0 的最小幅度比例（0 = 关闭）。
+
+    采样后若 ``|vx|`` 小于该比例 × 该 env 当前课程范围的幅度上限
+    ``max(|vx_low|, |vx_high|)``，就**保持符号**重新采样到该侧剩余区间。与
+    ``stair_min_abs_vx_frac`` 的区别：那个是台阶专用、只留正向；这个是正负两侧
+    各自抬，前进/后退都还是均匀分布，用来消掉「命令≈0 → 站着不动也能拿分」的
+    退化 episode。台阶已有更强的正向硬下界，不重复作用；spin 分块要求 vx=0，跳过。
+    """
+
 
 def sample_velocity_commands(
     rng: np.random.Generator, num_samples: int, low: np.ndarray, high: np.ndarray
@@ -152,6 +199,48 @@ def zero_small_xy_commands(commands: np.ndarray, *, threshold: float = 0.2) -> N
     """Zero ``commands[:, :2]`` in-place wherever its norm is below ``threshold``."""
     moving = np.linalg.norm(commands[:, :2], axis=1) > threshold
     commands[:, :2] *= moving[:, None]
+
+
+def apply_abs_vx_floor(
+    vx: np.ndarray,
+    vx_low: np.ndarray,
+    vx_high: np.ndarray,
+    floor_frac: np.ndarray,
+) -> np.ndarray:
+    """把 ``|vx|`` 抬到至少 ``floor_frac × max(|vx_low|, |vx_high|)``，**符号不变**。
+
+    幅度基准取该 env 自己的课程范围上限 ``cap``，所以命令下限随课程等比伸缩，
+    不会把不同进度的 env 拉成同一个绝对值。
+
+    与台阶专用偏置的区别：台阶那个把 vx 重采样成正值（只许冲），这里正负两侧各自
+    重采样——原本是正的留在 ``[floor, cap]``、原本是负的留在 ``[-cap, -floor]``，
+    两个方向都还是均匀的，只把靠 0 的样本挤出去。
+
+    ``floor_frac ≤ 0`` 或该 env 的 ``cap`` 非有限时原样返回。
+    """
+    vx = np.asarray(vx)
+    frac = np.asarray(floor_frac, dtype=vx.dtype)
+    if vx.size == 0 or not np.any(frac > 0.0):
+        return vx
+    low = np.broadcast_to(np.asarray(vx_low, dtype=vx.dtype), vx.shape)
+    high = np.broadcast_to(np.asarray(vx_high, dtype=vx.dtype), vx.shape)
+    frac = np.broadcast_to(frac, vx.shape)
+    cap = np.maximum(np.abs(low), np.abs(high))
+    floor = frac * cap
+    mask = (frac > 0.0) & np.isfinite(cap) & (np.abs(vx) < floor)
+    out = np.array(vx, copy=True)
+    if np.any(mask):
+        pos = mask & (vx >= 0.0)
+        neg = mask & (vx < 0.0)
+        if np.any(pos):
+            lo = np.maximum(floor, low)
+            hi = np.maximum(np.minimum(high, cap), lo)
+            out[pos] = np.random.uniform(lo[pos], hi[pos])
+        if np.any(neg):
+            hi = np.minimum(-floor, high)
+            lo = np.minimum(low, hi)
+            out[neg] = np.random.uniform(lo[neg], hi[neg])
+    return np.clip(out, vx_low, vx_high)
 
 
 def sample_heading_commands(env: Any, num_samples: int) -> np.ndarray:
