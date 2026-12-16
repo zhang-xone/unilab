@@ -988,6 +988,25 @@ def _build_playback_config(args, *, num_envs: int = 1) -> RslRlPlaybackConfig:
     )
 
 
+def _initial_rotation_yaw(cmds_cfg: Any) -> float | None:
+    """任务若定义了 ``rotation_yaw_ranges``，返回其中最小的 |yaw| 作为初始值。
+
+    这类任务（小陀螺平移）训练时 yaw 命令恒在 6.28~14.14 rad/s，0 是**分布外**
+    输入；play 从 0 起步会让策略退化成「转向对齐后直行」，看不到自转平移。
+    返回 None 表示该任务没有这个键（默认空），保持 0。
+    """
+    ranges = getattr(cmds_cfg, "rotation_yaw_ranges", None) or []
+    mags = []
+    for r in ranges:
+        try:
+            lo, hi = float(r[0]), float(r[1])
+        except (TypeError, IndexError, ValueError):
+            continue
+        mags.append(min(abs(lo), abs(hi)))
+    mags = [m for m in mags if m > 0.0]
+    return min(mags) if mags else None
+
+
 def _build_keyboard_commander(env: Any, args) -> KeyboardCommander | None:
     """Set up keyboard velocity teleop, or return None when unsupported/disabled."""
     if not bool(getattr(args, "keyboard", False)):
@@ -1010,6 +1029,11 @@ def _build_keyboard_commander(env: Any, args) -> KeyboardCommander | None:
         step_ang=float(getattr(args, "keyboard_step_ang", 0.2)),
         height_limit=height_limit,
     )
+    _yaw0 = _initial_rotation_yaw(cmds_cfg)
+    if _yaw0 is not None:
+        commander.command[commander.AXIS_VYAW] = float(
+            np.clip(_yaw0, commander.low[commander.AXIS_VYAW], commander.high[commander.AXIS_VYAW])
+        )
     env.state.info["commands"][:, :commander.command.shape[0]] = commander.command
     return commander
 
@@ -1117,6 +1141,10 @@ def _handle_command_key(commander: KeyboardCommander, keycode: int) -> None:
         commander.nudge(commander.AXIS_VYAW, +1.0)
     elif keycode == _KEY_RIGHT:
         commander.nudge(commander.AXIS_VYAW, -1.0)
+    elif keycode in (ord("A"), ord("a")):
+        commander.nudge(commander.AXIS_VY, +1.0)   # 世界 +y
+    elif keycode in (ord("S"), ord("s")):
+        commander.nudge(commander.AXIS_VY, -1.0)   # 世界 -y（右移）：S 键
     elif keycode in (_KEY_ENTER, _KEY_KP_ENTER):
         commander.zero()
     elif keycode in (ord("R"), ord("r")) and commander.has_height:
@@ -1130,8 +1158,11 @@ def _handle_command_key(commander: KeyboardCommander, keycode: int) -> None:
 
 def _print_keyboard_legend(commander: KeyboardCommander | None, env: Any = None) -> None:
     print("[play_interactive] Keyboard teleop ENABLED (drive style):")
-    print("  Up / Down    : forward / backward (vx)")
-    print("  Left / Right : turn left / right  (vyaw)")
+    print("  Up / Down    : world +x / -x  (vx)")
+    print("  A / S        : world +y / -y  (vy)")
+    print("  Left / Right : yaw rate +/- (vyaw)")
+    if commander is not None:
+        print(f"  initial vyaw = {commander.command[commander.AXIS_VYAW]:+.2f} rad/s")
     if commander is not None and commander.has_height:
         print("  R / T        : height up / down")
     if env is not None:

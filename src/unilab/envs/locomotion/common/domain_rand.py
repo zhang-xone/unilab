@@ -75,11 +75,19 @@ class DomainRandConfig:
 
     randomize_inertia: bool = False
     inertia_multiplier_range: list[float] = field(default_factory=lambda: [0.8, 1.2])
+    # 复旦 _process_rigid_body_props：惯量随机化的同一个 scale 也乘质量（几何不变、整体
+    # 缩放 → 回转半径不变）。置 False 则只缩放惯量，质量仅由 randomize_base_mass
+    # （绝对增量）与 randomize_body_mass（乘子）决定。
+    inertia_scales_mass: bool = True
 
     randomize_default_dof_pos: bool = False
     randomize_default_dof_pos_range: list[float] = field(default_factory=lambda: [-0.05, 0.05])
 
     push_robots: bool = False
+    # reset 时给 base 的初始速度范围 (m/s)。默认 0.5（原来的硬编码值）。
+    # 跳跃任务需要更大的初速，否则策略永远体验不到"高速起步"：
+    # 实测训练里实跑只有 0.57~0.84 m/s、跟踪 31%~45%，高速起跳是没见过的场景。
+    reset_qvel_limit: float = 0.5
     # 静态 push_interval（旧配置方式，保持兼容）
     push_interval: int = 750  # step
     # push_interval 随 curriculum 变化（新配置方式，优先使用）

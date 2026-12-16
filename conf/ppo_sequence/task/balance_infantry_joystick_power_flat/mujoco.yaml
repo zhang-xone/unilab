@@ -110,7 +110,16 @@ env:
     cmd_curriculum_demote_step: 0.25    # 仅 reclaim 生效
     jump_curriculum_enabled: false         # 是否开启跳跃 curriculum（独立于 cmd_curriculum_enabled）
     initial_vel_range: [-2.0, 2.0]  # 课程起步范围（expand / reclaim 都从这里开始）
+    # 课程能收窄到的最窄半幅 (m/s)：升降两侧都夹在 [该值, vel_limit] 内。
+    # 默认 1.0 = 最窄 [-1.0, 1.0]，失败再多也不会收成「站着不动也能过」的退化区间。
+    # 设得比起始范围更宽时自动按起始半幅封顶（失败不会反而把范围放开）。
+    cmd_curriculum_min_high: 1.5
     initial_yaw_range: 2.0           # 课程起步 yaw；expand 下随晋级等比扩大到 vel_limit 的 yaw 上限
+    # 全地形 |vx| 下限比例（0 = 关闭）：采样后把 |vx| 抬到至少 frac × 该 env 课程幅度上限，
+    # 正负两侧各自重采样（前进/后退都还是均匀的）。0.25 在起步 ±2.0 下等于 |vx| ≥ 0.5 m/s。
+    # 台阶有更强的正向硬下界（stair_min_vx / stair_min_abs_vx_frac），不重复作用；
+    # rel_standing_envs 的站立 env 仍是 0（在之后置零）。
+    cmd_min_abs_vx_frac: 0.25
     height_limit:
       - 0.18
       - 0.39
@@ -246,7 +255,7 @@ play_profile:
       curriculum_initial_scale: 1.0
     reward_config:
       wheel_power_cmd_random: false
-      wheel_power_limit: 80.0
+      wheel_power_limit: 120.0
       wheel_power_cmd_resample_s: 0.0
 reward:
   # 力矩软壁垒起点：|τ−bias|/half 超过这个比例后二次增长（满限幅时每关节贡献 1.0）。
@@ -286,8 +295,8 @@ reward:
     # ── 复旦台阶任务没有的其它项：显式置 0（保留 key 便于回退）──
     stair_leg_tuck: 1.0
     # 台阶攀爬事件：后扫描点抬到前点初值 = 成功；前点退回后点初值 = 退开（负 scale 即惩罚）
-    stair_climb_success: 30.0
-    stair_climb_retreat: -15.0
+    stair_climb_success: 200.0
+    stair_climb_retreat: -10.0
     tilt_precise: 0.0
     tracking_yaw: 0.0
     tracking_ang_vel_precise: 0.0
@@ -303,7 +312,7 @@ reward:
     wheel_slip: 0.0
     # 轮子功率超限：P̂/P_max 超 soft_ratio 后二次增长。投影会兜底削力矩，
     # 这一项罚的是"需求超限"本身（否则策略永远开满轮子让投影去兜底）。
-    wheel_power_limit: -0.1
+    wheel_power_limit: -0.2
     vertex_penalty: 0.0
     wheel_contact: 0.0
     stand: 0.0
@@ -326,11 +335,11 @@ reward:
   wheel_power_ref: 100.0         # 观测归一化分母（固定常数，不随 limit 变）
   wheel_power_cmd_random: true   # 在 [min,max] 采样 P_max 作为功率命令
   wheel_power_limit_min: 80.0
-  wheel_power_limit_max: 200.0
+  wheel_power_limit_max: 160.0
   # 时变预算：回合内每 1.0 s 逐 env 重采一次 P_max（0 = 只在本 episode 采样一次，回合内恒定）。
   # 预算变了策略必须重排动作（降速 / 让出差速 / 放弃加速），而不是只适应一个常值。
   # 周期不能太短：< 0.2 s 就退化成追不上的噪声；1.0 s 在 6 s 的 episode 里约 6 次变化。
-  wheel_power_cmd_resample_s: 1.0
+  wheel_power_cmd_resample_s: 6.0
   # ── 超限投影：超 P_max 时按 A·k²+B·k+C=P_max 解 k，把两轮力矩等比缩回 ──
   wheel_power_projection_enabled: true
   wheel_power_projection_min_k: 0.05   # k 下限，避免解到 0 彻底失力

@@ -1,0 +1,242 @@
+<mujoco model="Balance-Infantry-V1">
+  <default>
+    <geom contype="1" conaffinity="1" />
+    <default class="wheel">
+      <geom friction="0.8 0.02 0.01" margin="0" />
+    </default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" mass="0" rgba="0.86667 0.9098 1 1" />
+    </default>
+  </default>
+  <compiler angle="radian" meshdir="assets" balanceinertia="true" boundmass="1e-6" boundinertia="1e-12" usethread="true" />
+  <option timestep="0.002" />
+  <asset>
+    <mesh name="right_rear_link_1" file="right_rear_link_1_f0f738ad3854132d.stl" />
+    <mesh name="right_front_link" file="right_front_link_350cf4ca7eeccadb.stl" />
+    <mesh name="left_rear_link_1" file="left_rear_link_1_45341c35f7a6624b.stl" />
+    <mesh name="left_front_link_1" file="left_front_link_1_1fd4c88087e642c6.stl" />
+    <mesh name="left_front_link_3" file="left_front_link_3_beba5c66640cdbaa.stl" />
+    <mesh name="right_front_link_3" file="right_front_link_3_6f74572eab79bcac.stl" />
+    <mesh name="left_front_link" file="left_front_link_cf15017beace5e8e.stl" />
+    <mesh name="right_rear_link" file="right_rear_link_b24944beea3e31fa.stl" />
+    <mesh name="left_front_link_2" file="left_front_link_2_9aee8457c7a66451.stl" />
+    <mesh name="right_wheel_link" file="right_wheel_link_50e65cf9610bd9de.stl" />
+    <mesh name="left_rear_link" file="left_rear_link_388daf9a4bb7b64c.stl" />
+    <mesh name="left_wheel_link" file="left_wheel_link_b2ef668febaef81f.stl" />
+    <mesh name="right_front_link_2" file="right_front_link_2_031625c7287d29fe.stl" />
+    <mesh name="right_front_link_1" file="right_front_link_1_5f0b5f8007d7c313.stl" />
+    <mesh name="base_link" file="base_link_a9039d6a91d9d38c.stl" />
+  </asset>
+  <worldbody>
+    <body name="base_link" pos="0 0 0">
+      <inertial pos="0.01858088082 0.004122266837 0.1421213697" mass="15.768135026088835" fullinertia="0.2407457732 0.4106697075 0.3325489853 0.002788153288 0.02434664671 -0.008396538479" />
+      <joint name="floating_base" type="free" />
+      <site name="base_link_site" pos="0 0 0" size="0.01" />
+      <site name="base_rangefinder_site" pos="0.30 0 0" zaxis="1 0 0" size="0.01" />
+      <camera name="head_cam" pos="0.3 0 0.3" xyaxes="0 -1 0 0 0 1" />
+      <geom name="base_link_merged_visual" type="mesh" mesh="base_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+      <geom name="base_box" type="box" size="0.27 0.14 0.10" pos="0 0 0.12" rgba="0.75 0.75 0.75 0.5" contype="1" conaffinity="1" solref="0.02 1" solimp="0.9 0.95 0.001" margin="0.002" />
+      <geom name="base_center_box" type="box" size="0.06 0.08 0.01" pos="0 0 0.01" rgba="0.5 0.5 0.5 0.4" contype="1" conaffinity="1" />
+      <body name="left_rear_link" pos="0.1765603519 -0.03372184462 -0.8826332742">
+        <joint name="left_rear_joint" type="hinge" pos="-0.1777946746 0.2067183646 1.018633274" axis="-8.696747026e-16 1 1.780871068e-16" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.62 1.57" />
+        <inertial pos="-0.248171325 0.198621702 0.9844550031" mass="0.3754647545894384" fullinertia="0.0005219888957 0.001978001367 0.001492894609 4.026604708e-05 -0.0006915326456 2.007312702e-05" />
+        <geom name="left_rear_link_merged_visual" type="mesh" mesh="left_rear_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+        <geom name="left_rear_leg_geom1" type="capsule" fromto="-0.1777946746 0.2067183646 1.0186332740 -0.2514514398 0.2222183646 0.9814191435" size="0.028" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        <geom name="left_rear_leg_geom2" type="capsule" fromto="-0.2514514398 0.2222183646 0.9814191435 -0.3379180771 0.2177183646 0.9377329900" size="0.028" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        <geom name="left_rear_limit_stop" type="cylinder" size="0.0352 0.012" pos="-0.2514514398 0.2222183646 0.9814191435" zaxis="0 1 0" contype="1" conaffinity="1" rgba="1 0 0 0.8" solref="0.001 1" solimp="0.99 0.99 0.001 0.5 2" />
+        <body name="left_rear_child1_link" pos="-0 0 0">
+          <joint name="left_rear_child1_joint" type="hinge" pos="-0.3379180771 0.2177183646 0.93773299" axis="2.99413272e-15 1 1.503315312e-16" damping="0.01" armature="0.01" frictionloss="0.05" />
+          <inertial pos="-0.2707804518 0.2176537744 0.8842771526" mass="0.37108312296214918" fullinertia="0.001250235565 0.003026528097 0.001798046913 -3.971739686e-06 0.001358549062 3.242918114e-07" />
+          <geom name="left_rear_link_1_merged_visual" type="mesh" mesh="left_rear_link_1" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+          <geom name="left_rear_child1_leg_geom1" type="capsule" fromto="-0.3379180771 0.2177183646 0.9377329900 -0.3668999969 0.2272183598 1.0014514990" size="0.022" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          <geom name="left_rear_child1_leg_geom2" type="capsule" fromto="-0.1628994098 0.2109183646 0.7885067654 -0.3379180771 0.2177183646 0.9377329900" size="0.028" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          <body name="left_wheel_link" pos="-0 0 0">
+            <joint name="left_wheel_joint" type="hinge" pos="-0.1628994098 0.2109183646 0.7885067654" axis="-7.374426298e-16 1 6.908523894e-16" damping="0.001" armature="0.0034" frictionloss="0.043" />
+            <inertial pos="-0.1629831289 0.2414983351 0.7885465487" mass="0.34875797784038903" fullinertia="0.0004186482559 0.0007706348057 0.0004191890434 3.239411817e-08 1.840197133e-07 -1.098676058e-08" />
+            <geom name="left_wheel_link_merged_visual" type="mesh" mesh="left_wheel_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+            <geom name="left_wheel_geom" class="wheel" type="cylinder" fromto="-0.1628994098 0.2209183646 0.7885067654 -0.1628994098 0.2609183646 0.7885067654" size="0.0611" rgba="0 0 1 0.25" contype="7" conaffinity="3" condim="6" />
+          </body>
+          <body name="left_front_child3_link" pos="-0 0 0">
+            <joint name="left_front_child3_joint" type="hinge" pos="-0.3668999969 0.2272183598 1.001451499" axis="-2.681238173e-15 -1 -1.471223753e-16" damping="0.01" armature="0.01" frictionloss="0.05" />
+            <inertial pos="-0.3236648561 0.2079247469 1.023295404" mass="0.049983948029791114" fullinertia="2.019703683e-05 8.929711114e-05 7.120000672e-05 8.82682887e-19 -3.460075581e-05 1.961495291e-19" />
+            <geom name="left_front_link_3_merged_visual" type="mesh" mesh="left_front_link_3" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+            <site name="left_loop2_b_minus" pos="-0.2804297153 0.2112183646 1.045139309" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+            <site name="left_loop2_b_plus" pos="-0.2804297153 0.2212183646 1.045139309" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+            <geom name="left_front_child3_leg_geom" type="capsule" fromto="-0.3668999969 0.2272183598 1.001451499 -0.2804297153 0.2162183646 1.045139309" size="0.015" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          </body>
+        </body>
+        <body name="left_front_child2_link" pos="-0 0 0">
+          <joint name="left_front_child2_joint" type="hinge" pos="-0.2514514398 0.2222183646 0.9814191435" axis="3.275157923e-15 1 -4.395749814e-17" damping="0.01" armature="0.01" frictionloss="0.05" />
+          <inertial pos="-0.2342128892 0.2171120409 0.976448202" mass="0.095002792856611146" fullinertia="0.0001552775662 0.0003448413616 0.0001913921652 1.311667015e-08 0.0001525435344 -4.350745561e-07" />
+          <geom name="left_front_link_2_merged_visual" type="mesh" mesh="left_front_link_2" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+          <site name="left_loop1_b_minus" pos="-0.1710547111 0.2102183646 0.9126441042" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="left_loop1_b_plus" pos="-0.1710547111 0.2202183646 0.9126441042" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="left_loop2_a_minus" pos="-0.2804297153 0.2112183646 1.045139309" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="left_loop2_a_plus" pos="-0.2804297153 0.2212183646 1.045139309" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <geom name="left_front_leg_geom1" type="capsule" fromto="-0.1710547111 0.2152183646 0.9126441042 -0.2514514398 0.2222183646 0.9814191435" size="0.018" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          <geom name="left_front_leg_geom2" type="capsule" fromto="-0.2514514398 0.2222183646 0.9814191435 -0.2804297153 0.2162183646 1.0451393090" size="0.018" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        </body>
+      </body>
+      <body name="right_front_link" pos="0.1765603519 -0.03372184462 -0.8826332742">
+        <joint name="right_front_joint" type="hinge" pos="-0.1777946746 -0.1532816354 1.018633274" axis="4.963820989e-16 1 7.01554778e-16" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.27 2.40" />
+        <inertial pos="-0.1610503635 -0.1330878387 1.012693666" mass="0.16647026266104864" fullinertia="0.0001113689833 0.0002415879718 0.0002293016152 4.36079837e-05 4.785015316e-05 -1.546862394e-05" />
+        <geom name="right_front_link_merged_visual" type="mesh" mesh="right_front_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+        <geom name="right_front_leg_geom" type="capsule" fromto="-0.1777946746 -0.1532816354 1.018633274 -0.100018017 -0.1477816354 0.9910470076" size="0.025" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        <body name="right_front_child1_link" pos="-0 0 0">
+          <joint name="right_front_child1_joint" type="hinge" pos="-0.100018017 -0.1477816354 0.9910470076" axis="3.920475056e-16 1 4.882750345e-16" damping="0.01" armature="0.01" frictionloss="0.05" />
+          <inertial pos="-0.1355369984 -0.1405779652 0.9518448143" mass="0.048799665025349978" fullinertia="5.789071497e-05 0.0001038525901 4.800874219e-05 4.458431484e-18 -4.999702213e-05 5.51030822e-19" />
+          <geom name="right_front_link_1_merged_visual" type="mesh" mesh="right_front_link_1" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+          <site name="right_loop1_a_minus" pos="-0.1710559799 -0.1597816354 0.9126426211" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="right_loop1_a_plus" pos="-0.1710559799 -0.1497816354 0.9126426211" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <geom name="right_front_child1_leg_geom" type="capsule" fromto="-0.100018017 -0.1477816354 0.9910470076 -0.1710559799 -0.1547816354 0.9126426211" size="0.016" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        </body>
+      </body>
+      <body name="right_rear_link" pos="0.1765603519 -0.03372184462 -0.8826332742">
+        <joint name="right_rear_joint" type="hinge" pos="-0.1777946746 -0.1412816354 1.018633274" axis="1.977584763e-16 1 -2.056143559e-16" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.62 1.57" />
+        <inertial pos="-0.248171325 -0.1311849766 0.9844550031" mass="0.37546475458943829" fullinertia="0.0005219889137 0.001978001367 0.001492894627 -4.026594792e-05 -0.0006915326456 -2.007307887e-05" />
+        <geom name="right_rear_link_merged_visual" type="mesh" mesh="right_rear_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+        <geom name="right_rear_leg_geom1" type="capsule" fromto="-0.1777946746 -0.1412816354 1.0186332740 -0.2514514398 -0.1547816354 0.9814191435" size="0.028" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        <geom name="right_rear_leg_geom2" type="capsule" fromto="-0.2514514398 -0.1547816354 0.9814191435 -0.3379180771 -0.1502816354 0.9377329900" size="0.028" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        <geom name="right_rear_limit_stop" type="cylinder" size="0.0352 0.012" pos="-0.2514514398 -0.1547816354 0.9814191435" zaxis="0 1 0" contype="1" conaffinity="1" rgba="1 0 0 0.8" solref="0.001 1" solimp="0.99 0.99 0.001 0.5 2" />
+        <body name="right_rear_child1_link" pos="-0 0 0">
+          <joint name="right_rear_child1_joint" type="hinge" pos="-0.3379180771 -0.1502816354 0.93773299" axis="7.625407008e-16 1 -3.240423269e-17" damping="0.01" armature="0.01" frictionloss="0.05" />
+          <inertial pos="-0.270781438 -0.1502170454 0.884275914" mass="0.37108312296214907" fullinertia="0.001250285692 0.003026528097 0.001797996788 3.97172822e-06 0.001358559168 -3.243583995e-07" />
+          <geom name="right_rear_link_1_merged_visual" type="mesh" mesh="right_rear_link_1" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+          <geom name="right_rear_child1_leg_geom1" type="capsule" fromto="-0.3379180771 -0.1502816354 0.9377329900 -0.3668988214 -0.1597816354 1.0014520330" size="0.022" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          <geom name="right_rear_child1_leg_geom2" type="capsule" fromto="-0.1629021628 -0.1424816354 0.7885035367 -0.3379180771 -0.1502816354 0.9377329900" size="0.028" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          <body name="right_wheel_link" pos="-0 0 0">
+            <joint name="right_wheel_joint" type="hinge" pos="-0.1629021628 -0.1424816354 0.7885035367" axis="-5.719167683e-15 1 -9.132235193e-16" damping="0.001" armature="0.0033" frictionloss="0.043" />
+            <inertial pos="-0.1628110208 -0.1740616012 0.7884866688" mass="0.34875797784038903" fullinertia="0.0004186594076 0.0007706348058 0.0004191778735 3.268189124e-08 1.99435147e-07 -1.009384477e-08" />
+            <geom name="right_wheel_link_merged_visual" type="mesh" mesh="right_wheel_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+            <geom name="right_wheel_geom" class="wheel" type="cylinder" fromto="-0.1629021628 -0.1924816354 0.7885035367 -0.1629021628 -0.1524816354 0.7885035367" size="0.0611" rgba="1 0 0 0.25" contype="7" conaffinity="3" condim="6" />
+          </body>
+          <body name="right_front_child3_link" pos="-0 0 0">
+            <joint name="right_front_child3_joint" type="hinge" pos="-0.3668988214 -0.1597816354 1.001452033" axis="9.484021819e-16 1 1.807261153e-16" damping="0.01" armature="0.01" frictionloss="0.05" />
+            <inertial pos="-0.3236636806 -0.1402389446 1.023295939" mass="0.050486602854365487" fullinertia="2.054449478e-05 9.048962634e-05 7.224722121e-05 6.344941743e-18 -3.507547522e-05 1.460876213e-18" />
+            <geom name="right_front_link_3_merged_visual" type="mesh" mesh="right_front_link_3" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+            <site name="right_loop2_b_minus" pos="-0.2804285398 -0.1527816354 1.045139844" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+            <site name="right_loop2_b_plus" pos="-0.2804285398 -0.1427816354 1.045139844" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+            <geom name="right_front_child3_leg_geom" type="capsule" fromto="-0.3668988214 -0.1597816354 1.001452033 -0.2804285398 -0.1477816354 1.045139844" size="0.015" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          </body>
+        </body>
+        <body name="right_front_child2_link" pos="-0 0 0">
+          <joint name="right_front_child2_joint" type="hinge" pos="-0.2514514398 -0.1547816354 0.9814191435" axis="5.796029505e-16 1 -1.616806433e-16" damping="0.01" armature="0.01" frictionloss="0.05" />
+          <inertial pos="-0.234212981 -0.1496753117 0.976447884" mass="0.095002792856611146" fullinertia="0.0001552831946 0.0003448413616 0.0001913865368 -1.310864374e-08 0.0001525442006 4.35074798e-07" />
+          <geom name="right_front_link_2_merged_visual" type="mesh" mesh="right_front_link_2" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+          <site name="right_loop1_b_minus" pos="-0.1710559799 -0.1597816354 0.9126426211" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="right_loop1_b_plus" pos="-0.1710559799 -0.1497816354 0.9126426211" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="right_loop2_a_minus" pos="-0.2804285398 -0.1527816354 1.045139844" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="right_loop2_a_plus" pos="-0.2804285398 -0.1427816354 1.045139844" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <geom name="right_front_leg_geom1" type="capsule" fromto="-0.1710559799 -0.1547816354 0.9126426211 -0.2514514398 -0.1547816354 0.9814191435" size="0.018" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+          <geom name="right_front_leg_geom2" type="capsule" fromto="-0.2514514398 -0.1547816354 0.9814191435 -0.2804285398 -0.1477816354 1.0451398440" size="0.018" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        </body>
+      </body>
+      <body name="left_front_link" pos="0.1765603519 -0.03372184462 -0.8826332742">
+        <joint name="left_front_joint" type="hinge" pos="-0.1777946746 0.2207183646 1.018633274" axis="2.831068713e-15 1 1.780871068e-16" damping="0.05" armature="0.01" frictionloss="2.0" range="-2.27 2.40" />
+        <inertial pos="-0.1444584669 0.216106197 1.006811636" mass="0.08361846231490383" fullinertia="3.311730245e-05 0.0001419193715 0.0001106254305 -1.751821433e-07 3.144440899e-05 6.229561868e-08" />
+        <geom name="left_front_link_merged_visual" type="mesh" mesh="left_front_link" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+        <geom name="left_front_leg_geom" type="capsule" fromto="-0.1777946746 0.2207183646 1.018633274 -0.1000173103 0.2222183646 0.9910490001" size="0.025" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        <body name="left_front_child1_link" pos="-0 0 0">
+          <joint name="left_front_child1_joint" type="hinge" pos="-0.1000173103 0.2222183646 0.9910490001" axis="2.741845502e-15 1 5.91324953e-16" damping="0.01" armature="0.01" frictionloss="0.05" />
+          <inertial pos="-0.1355360107 0.2080146943 0.9518465521" mass="0.048799665025349978" fullinertia="5.789143188e-05 0.0001038525901 4.800802528e-05 -1.37201477e-20 -4.999695128e-05 -8.681017253e-19" />
+          <geom name="left_front_link_1_merged_visual" type="mesh" mesh="left_front_link_1" class="visual" quat="0.7071067811865476 0 0 0.7071067811865476" />
+          <site name="left_loop1_a_minus" pos="-0.1710547111 0.2102183646 0.9126441042" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="left_loop1_a_plus" pos="-0.1710547111 0.2202183646 0.9126441042" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <geom name="left_front_child1_leg_geom" type="capsule" fromto="-0.1000173103 0.2222183646 0.9910490001 -0.1710547111 0.2152183646 0.9126441042" size="0.016" contype="1" conaffinity="1" rgba="0.5 0.5 0.5 0.2" />
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <equality>
+    <connect name="left_loop1_minus" site1="left_loop1_a_minus" site2="left_loop1_b_minus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="left_loop1_plus" site1="left_loop1_a_plus" site2="left_loop1_b_plus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="left_loop2_minus" site1="left_loop2_a_minus" site2="left_loop2_b_minus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="left_loop2_plus" site1="left_loop2_a_plus" site2="left_loop2_b_plus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="right_loop1_minus" site1="right_loop1_a_minus" site2="right_loop1_b_minus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="right_loop1_plus" site1="right_loop1_a_plus" site2="right_loop1_b_plus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="right_loop2_minus" site1="right_loop2_a_minus" site2="right_loop2_b_minus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="right_loop2_plus" site1="right_loop2_a_plus" site2="right_loop2_b_plus" solref="0.004 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+  </equality>
+  <actuator>
+    <general name="left_front_joint_actuator" joint="left_front_joint" gainprm="1" ctrlrange="-28 52" forcerange="-28 52" />
+    <general name="right_front_joint_actuator" joint="right_front_joint" gainprm="1" ctrlrange="-28 52" forcerange="-28 52" />
+    <general name="left_rear_joint_actuator" joint="left_rear_joint" gainprm="1" ctrlrange="-52 28" forcerange="-52 28" />
+    <general name="right_rear_joint_actuator" joint="right_rear_joint" gainprm="1" ctrlrange="-52 28" forcerange="-52 28" />
+    <general name="left_wheel_joint_actuator" joint="left_wheel_joint" gainprm="1" ctrlrange="-4 4" forcerange="-4 4" />
+    <general name="right_wheel_joint_actuator" joint="right_wheel_joint" gainprm="1" ctrlrange="-4 4" forcerange="-4 4" />
+  </actuator>
+  <sensor>
+    <gyro name="gyro" site="base_link_site" />
+    <accelerometer name="accel" site="base_link_site" />
+    <velocimeter name="local_linvel" site="base_link_site" />
+    <framepos name="base_pos" objtype="body" objname="base_link" />
+    <!-- 必须用 site：frame* 传感器对 body 取的是"惯性系"(xipos/ximat)，base_link 的 iquat 有 ~104° 旋转，
+         直接用 body 会得到 up_z≈-0.243 而不是 1。base_link_site 与 base 同原点同姿态。 -->
+    <framezaxis name="upvector" objtype="site" objname="base_link_site" />
+    <rangefinder name="base_height_rangefinder" site="base_rangefinder_site" />
+    <framepos name="left_wheel_pos" objtype="body" objname="left_wheel_link" reftype="body" refname="base_link" />
+    <framepos name="right_wheel_pos" objtype="body" objname="right_wheel_link" reftype="body" refname="base_link" />
+    <contact name="base_body_contact_force" geom1="base_box" data="force" reduce="netforce" />
+    <contact name="base_center_contact_force" geom1="base_center_box" data="force" reduce="netforce" />
+    <contact name="left_wheel_contact_force" geom1="left_wheel_geom" data="force" num="1" reduce="netforce" />
+    <contact name="right_wheel_contact_force" geom1="right_wheel_geom" data="force" num="1" reduce="netforce" />
+    <contact name="left_front_leg_contact_force" geom1="left_front_leg_geom" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="left_front_child1_leg_contact_force" geom1="left_front_child1_leg_geom" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="left_front_leg1_contact_force" geom1="left_front_leg_geom1" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="left_rear_leg_contact_force" geom1="left_rear_leg_geom1" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="left_rear_leg2_contact_force" geom1="left_rear_leg_geom2" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="left_rear_child1_leg1_contact_force" geom1="left_rear_child1_leg_geom1" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="left_rear_child1_leg2_contact_force" geom1="left_rear_child1_leg_geom2" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_front_leg_contact_force" geom1="right_front_leg_geom" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_front_child1_leg_contact_force" geom1="right_front_child1_leg_geom" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_front_leg1_contact_force" geom1="right_front_leg_geom1" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_rear_leg_contact_force" geom1="right_rear_leg_geom1" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_rear_leg2_contact_force" geom1="right_rear_leg_geom2" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_rear_child1_leg1_contact_force" geom1="right_rear_child1_leg_geom1" geom2="floor" data="force" num="1" reduce="netforce" />
+    <contact name="right_rear_child1_leg2_contact_force" geom1="right_rear_child1_leg_geom2" geom2="floor" data="force" num="1" reduce="netforce" />
+    <jointpos name="left_front_joint_pos" joint="left_front_joint" />
+    <jointpos name="left_rear_joint_pos" joint="left_rear_joint" />
+    <jointpos name="left_wheel_joint_pos" joint="left_wheel_joint" />
+    <jointpos name="right_front_joint_pos" joint="right_front_joint" />
+    <jointpos name="right_rear_joint_pos" joint="right_rear_joint" />
+    <jointpos name="right_wheel_joint_pos" joint="right_wheel_joint" />
+    <jointvel name="left_front_joint_vel" joint="left_front_joint" />
+    <jointvel name="left_rear_joint_vel" joint="left_rear_joint" />
+    <jointvel name="left_wheel_joint_vel" joint="left_wheel_joint" />
+    <jointvel name="right_front_joint_vel" joint="right_front_joint" />
+    <jointvel name="right_rear_joint_vel" joint="right_rear_joint" />
+    <jointvel name="right_wheel_joint_vel" joint="right_wheel_joint" />
+  </sensor>
+  <contact>
+    <exclude body1="left_front_link" body2="left_front_child1_link" />
+    <exclude body1="left_front_child1_link" body2="left_front_child2_link" />
+    <exclude body1="left_front_child2_link" body2="left_front_child3_link" />
+    <exclude body1="left_rear_link" body2="left_rear_child1_link" />
+    <exclude body1="left_rear_child1_link" body2="left_wheel_link" />
+    <exclude body1="right_front_link" body2="right_front_child1_link" />
+    <exclude body1="right_front_child1_link" body2="right_front_child2_link" />
+    <exclude body1="right_front_child2_link" body2="right_front_child3_link" />
+    <exclude body1="right_rear_link" body2="right_rear_child1_link" />
+    <exclude body1="right_rear_child1_link" body2="right_wheel_link" />
+    <exclude body1="left_front_child2_link" body2="left_rear_link" />
+    <exclude body1="left_front_child3_link" body2="left_rear_child1_link" />
+    <exclude body1="right_front_child2_link" body2="right_rear_link" />
+    <exclude body1="right_front_child3_link" body2="right_rear_child1_link" />
+    <exclude body1="left_front_link" body2="left_rear_link" />
+    <exclude body1="right_front_link" body2="right_rear_link" />
+    <exclude body1="base_link" body2="left_front_link" />
+    <exclude body1="base_link" body2="left_front_child1_link" />
+    <exclude body1="base_link" body2="left_front_child2_link" />
+    <exclude body1="base_link" body2="left_front_child3_link" />
+    <exclude body1="base_link" body2="left_rear_link" />
+    <exclude body1="base_link" body2="left_rear_child1_link" />
+    <exclude body1="base_link" body2="left_wheel_link" />
+    <exclude body1="base_link" body2="right_front_link" />
+    <exclude body1="base_link" body2="right_front_child1_link" />
+    <exclude body1="base_link" body2="right_front_child2_link" />
+    <exclude body1="base_link" body2="right_front_child3_link" />
+    <exclude body1="base_link" body2="right_rear_link" />
+    <exclude body1="base_link" body2="right_rear_child1_link" />
+    <exclude body1="base_link" body2="right_wheel_link" />
+  </contact>
+</mujoco>

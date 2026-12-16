@@ -1,0 +1,101 @@
+# balance_infantryv1 的常用命令草稿（从 v0 的 balance_infantry/test.txt 复制并改名）
+# 标了「待 fork」的 task 目前还没有 v1 的 env，跑了会 KeyError
+./start-dsh.sh
+
+echo "$USER ALL=(ALL) NOPASSWD: /usr/sbin/shutdown, /usr/sbin/poweroff" \
+  | sudo tee /etc/sudoers.d/shutdown-nopasswd
+sudo chmod 440 /etc/sudoers.d/shutdown-nopasswd
+
+PYTHONUNBUFFERED=1 uv run train \
+  --algo ppo_sequence \
+  --task balance_infantryv1_joystick_flat\
+  --sim mujoco \
+  algo.max_iterations=50000 \
+  algo.num_steps_per_env=48 \
+  training.no_play=true \
+  training.logger=tensorboard
+  
+  rc=$?
+  sync
+  echo "[$(date '+%F %T')] 训练结束 rc=$rc，1 分钟后关机"
+  sudo -n /usr/sbin/shutdown -h +1 "训练结束 rc=$rc，自动关机"
+  
+  balance_infantryv1_jumpv0_flat              # 待 fork: V1JumpFlat
+  balance_infantryv1_joystick_flat
+  balance_infantryv1_jump_fudan_flat
+  balance_infantryv1_jump_power_flat
+  balance_infantryv1_jumpv0_flat_pretrain     # 待 fork: V1JumpFlatPretrain
+  balance_infantryv1_joystick_vmc_flat        # 待 fork: V1JoystickVMC
+  balance_infantryv1_joystick_power_flat      # 待 fork: V1JoystickPower
+  balance_infantryv1_joystick_rotation_flat
+  motrix mujoco
+PYTHONUNBUFFERED=1 uv run train \
+  --algo ppo_sequence \
+  --task  balance_infantryv1_joystick_rotation_flat \
+  --sim mujoco \
+  # 注意：这是 v0 的 run，v1 要换成自己的
+  algo.load_run=2026-12-01_00-02-10_mujoco\
+  algo.checkpoint=-1 \
+  algo.max_iterations=20000 \
+  algo.num_steps_per_env=48 \
+  training.no_play=true\
+  training.logger=tensorboard
+
+  cd /home/xxx/ubuntu_software/unilab/UniLab
+
+uv run scripts/play_interactive.py \
+  --algo ppo_sequence \
+  --task balance_infantryv1_joystick_flat \
+  --sim mujoco \
+  algo.load_run=-1\
+  algo.checkpoint=9000 \
+  interactive.action_mode=policy \
+  interactive.keyboard=true \
+  +interactive.require_keyboard_command_obs=false \
+  interactive.keyboard_step_lin=0.5 \
+  interactive.keyboard_step_ang=0.5 \
+  algo.num_envs=1 \
+  training.device=null \
+  interactive.speed=1.0
+
+  uv run --no-sync scripts/play_viser.py --algo ppo_sequence \
+  task=balance_infantryv1_joystick_flat/mujoco \
+  viser.max_envs=1 viser.port=8080 \
+  algo.load_run=-1 \
+  algo.checkpoint=-1 \
+  interactive.action_mode=policy \
+  +env.max_episode_seconds=999999 \
+  env.debug_enabled=false 
+
+ uv run eval --algo ppo_sequence --task balance_infantryv1_joystick_flat --sim mujoco --load-run 2026-10-11_19-41-20_mujoco\
+  --render-mode record
+
+  random,policy,zero
+  ppo_sequence
+  interactive.keyboard_step_lin=0.4 \
+  interactive.keyboard_step_ang=0.4 \
+
+  # v1 还没有 debug_vmc_fk.py（待复制）；现在只能跑 v0 那份
+  cd /home/xxx/ubuntu_software/unilab/UniLab && uv run python src/unilab/envs/locomotion/balance_infantry/debug_vmc_fk.py
+  
+  PYTHONUNBUFFERED=1 uv run train \
+  --algo ppo_him \
+  --task balance_infantryv1_joystick_flat \
+  --sim mujoco \
+  algo.max_iterations=1500 \
+  algo.num_steps_per_env=24 \
+  training.no_play=false \
+  training.logger=tensorboard
+
+  uv run scripts/play_interactive.py \
+  --algo ppo_him \
+  --task balance_infantryv1_joystick_power_flat \
+  --sim mujoco \
+  algo.load_run=-1 \
+  algo.checkpoint=-1 \
+  interactive.action_mode=random \
+  interactive.keyboard=true \
+  +interactive.require_keyboard_command_obs=false \
+  algo.num_envs=1 \
+  training.device=null \
+  interactive.speed=1.0

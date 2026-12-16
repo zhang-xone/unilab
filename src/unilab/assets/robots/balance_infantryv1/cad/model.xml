@@ -1,0 +1,175 @@
+<?xml version="1.0" encoding="utf-8"?>
+<mujoco model="总装">
+  <compiler angle="radian" meshdir="." balanceinertia="true" boundmass="1e-6" boundinertia="1e-12" />
+  <option timestep="0.002" />
+  <asset>
+    <mesh name="right_rear_link_1" file="right_rear_link_1_f0f738ad3854132d.stl" />
+    <mesh name="right_front_link" file="right_front_link_350cf4ca7eeccadb.stl" />
+    <mesh name="left_rear_link_1" file="left_rear_link_1_45341c35f7a6624b.stl" />
+    <mesh name="left_front_link_1" file="left_front_link_1_1fd4c88087e642c6.stl" />
+    <mesh name="left_front_link_3" file="left_front_link_3_beba5c66640cdbaa.stl" />
+    <mesh name="right_front_link_3" file="right_front_link_3_6f74572eab79bcac.stl" />
+    <mesh name="left_front_link" file="left_front_link_cf15017beace5e8e.stl" />
+    <mesh name="right_rear_link" file="right_rear_link_b24944beea3e31fa.stl" />
+    <mesh name="left_front_link_2" file="left_front_link_2_9aee8457c7a66451.stl" />
+    <mesh name="right_wheel_link" file="right_wheel_link_50e65cf9610bd9de.stl" />
+    <mesh name="left_rear_link" file="left_rear_link_388daf9a4bb7b64c.stl" />
+    <mesh name="left_wheel_link" file="left_wheel_link_b2ef668febaef81f.stl" />
+    <mesh name="right_front_link_2" file="right_front_link_2_031625c7287d29fe.stl" />
+    <mesh name="right_front_link_1" file="right_front_link_1_5f0b5f8007d7c313.stl" />
+    <mesh name="base_link" file="base_link_a9039d6a91d9d38c.stl" />
+  </asset>
+  <worldbody>
+    <body name="base_link">
+      <freejoint />
+      <inertial pos="0.0041222668372623977 -0.018580880818092477 0.14212136974631007" mass="15.768135026088835" fullinertia="0.41066970753432941 0.24074577323654933 0.33254898527504867 -0.0027881532876029018 -0.0083965384790619293 -0.024346646709194893" />
+      <geom name="base_link_merged_visual" type="mesh" mesh="base_link" contype="0" conaffinity="0" mass="0">
+        <!--swdescribe-link-mesh-v1-->
+      </geom>
+      <body name="left_rear_link" pos="-0.033721844622145003 -0.17656035193742201 -0.88263327419186799" quat="1 0 0 0">
+        <joint name="joint_10" type="hinge" pos="0.20671836458132817 0.17779467460538556 1.0186332741918691" axis="1 8.6967470262298571E-16 1.7808710678082448E-16" />
+        <inertial pos="0.19862170203359306 0.24817132504508899 0.98445500311595546" mass="0.3754647545894384" fullinertia="0.0019780013665296288 0.00052198889568471165 0.0014928946094002983 -4.0266047077790305E-05 2.0073127019511089E-05 0.00069153264564882121" />
+        <geom name="left_rear_link_merged_visual" type="mesh" mesh="left_rear_link" contype="0" conaffinity="0" mass="0">
+          <!--swdescribe-link-mesh-v1-->
+        </geom>
+        <body name="left_rear_link_1" pos="0 0 0" quat="1 0 0 0">
+          <joint name="joint_16" type="hinge" pos="0.2177183645813274 0.33791807709514188 0.93773299004463395" axis="1 -2.9941327195359706E-15 1.5033153116519658E-16" />
+          <inertial pos="0.21765377436095298 0.27078045184779775 0.88427715259014872" mass="0.37108312296214918" fullinertia="0.0030265280968679465 0.0012502355652587119 0.0017980469134623814 3.9717396859991748E-06 3.2429181137320489E-07 -0.0013585490622413415" />
+          <geom name="left_rear_link_1_merged_visual" type="mesh" mesh="left_rear_link_1" contype="0" conaffinity="0" mass="0">
+            <!--swdescribe-link-mesh-v1-->
+          </geom>
+          <body name="left_wheel_link" pos="0 0 0" quat="1 0 0 0">
+            <joint name="joint_17" type="hinge" pos="0.21091836458133384 0.16289940983700216 0.78850676543518783" axis="1 7.3744262979296496E-16 6.9085238938121892E-16" />
+            <inertial pos="0.24149833505606433 0.1629831289459811 0.78854654871079333" mass="0.34875797784038903" fullinertia="0.00077063480573785 0.0004186482558781477 0.00041918904344932139 -3.239411817433199E-08 -1.0986760584509078E-08 -1.8401971334244305E-07" />
+            <geom name="left_wheel_link_merged_visual" type="mesh" mesh="left_wheel_link" contype="0" conaffinity="0" mass="0">
+              <!--swdescribe-link-mesh-v1-->
+            </geom>
+          </body>
+          <body name="left_front_link_3" pos="0 0 0" quat="1 0 0 0">
+            <joint name="joint_19" type="hinge" pos="0.22721835978502741 0.36689999685458619 1.001451498557139" axis="-1 2.6812381725487478E-15 -1.4712237525215601E-16" />
+            <inertial pos="0.20792474688824417 0.32366485609994905 1.0232954039754962" mass="0.049983948029791114" fullinertia="8.9297111141826762E-05 2.0197036829481393E-05 7.1200006717916434E-05 -8.8268288704335495E-19 1.9614952912396052E-19 3.4600755811826659E-05" />
+            <geom name="left_front_link_3_merged_visual" type="mesh" mesh="left_front_link_3" contype="0" conaffinity="0" mass="0">
+              <!--swdescribe-link-mesh-v1-->
+            </geom>
+            <site name="joint_3_b_minus" pos="0.21121836458132881 0.28042971534531203 1.0451393093938528" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+            <site name="joint_3_b_plus" pos="0.22121836458132882 0.28042971534531203 1.0451393093938528" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          </body>
+        </body>
+        <body name="left_front_link_2" pos="0 0 0" quat="1 0 0 0">
+          <joint name="joint_18" type="hinge" pos="0.2222183645813266 0.25145143975066386 0.98141914348414583" axis="1 -3.2751579226442126E-15 -4.3957498144195362E-17" />
+          <inertial pos="0.21711204086262673 0.23421288924404063 0.97644820201017135" mass="0.095002792856611146" fullinertia="0.00034484136163283319 0.00015527756623672848 0.00019139216518317261 -1.3116670152489265E-08 -4.3507455611878727E-07 -0.00015254353441315061" />
+          <geom name="left_front_link_2_merged_visual" type="mesh" mesh="left_front_link_2" contype="0" conaffinity="0" mass="0">
+            <!--swdescribe-link-mesh-v1-->
+          </geom>
+          <site name="joint_2_b_minus" pos="0.21021836458132848 0.17105471110694087 0.91264410423742803" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_2_b_plus" pos="0.22021836458132849 0.17105471110694082 0.91264410423742803" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_3_a_minus" pos="0.21121836458132881 0.28042971534531203 1.0451393093938528" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_3_a_plus" pos="0.22121836458132882 0.28042971534531203 1.0451393093938528" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+        </body>
+      </body>
+      <body name="right_front_link" pos="-0.033721844622145003 -0.17656035193742201 -0.88263327419186799" quat="1 0 0 0">
+        <joint name="joint_11" type="hinge" pos="-0.15328163541867462 0.17779467460535922 1.0186332741918587" axis="1 -4.9638209891557787E-16 7.0155477795821859E-16" />
+        <inertial pos="-0.13308783865729434 0.16105036353968821 1.0126936658388064" mass="0.16647026266104864" fullinertia="0.0002415879718463416 0.00011136898327352317 0.0002293016151528739 -4.3607983696198653E-05 -1.5468623942398567E-05 -4.7850153163596414E-05" />
+        <geom name="right_front_link_merged_visual" type="mesh" mesh="right_front_link" contype="0" conaffinity="0" mass="0">
+          <!--swdescribe-link-mesh-v1-->
+        </geom>
+        <body name="right_front_link_1" pos="0 0 0" quat="1 0 0 0">
+          <joint name="joint_6" type="hinge" pos="-0.14778163541866662 0.1000180169883825 0.99104700757369679" axis="1 -3.9204750557076393E-16 4.8827503447286877E-16" />
+          <inertial pos="-0.14057796517854235 0.13553699844779044 0.9518448143176006" mass="0.048799665025349978" fullinertia="0.00010385259006545492 5.7890714969036886E-05 4.8008742189896657E-05 -4.4584314842590766E-18 5.5103082196233145E-19 4.9997022132673545E-05" />
+          <geom name="right_front_link_1_merged_visual" type="mesh" mesh="right_front_link_1" contype="0" conaffinity="0" mass="0">
+            <!--swdescribe-link-mesh-v1-->
+          </geom>
+          <site name="joint_7_a_minus" pos="-0.15978163541859042 0.17105597990715857 0.91264262106158522" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_7_a_plus" pos="-0.14978163541859041 0.17105597990715857 0.91264262106158522" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+        </body>
+      </body>
+      <body name="right_rear_link" pos="-0.033721844622145003 -0.17656035193742201 -0.88263327419186799" quat="1 0 0 0">
+        <joint name="joint_12" type="hinge" pos="-0.14128163541867139 0.17779467460536252 1.0186332741918689" axis="1 -1.9775847626135603E-16 -2.0561435591785352E-16" />
+        <inertial pos="-0.13118497662655174 0.24817132504257494 0.98445500311522405" mass="0.37546475458943829" fullinertia="0.001978001366525033 0.00052198891365737158 0.0014928946273650228 4.0265947921111676E-05 -2.007307887293536E-05 0.00069153264564682335" />
+        <geom name="right_rear_link_merged_visual" type="mesh" mesh="right_rear_link" contype="0" conaffinity="0" mass="0">
+          <!--swdescribe-link-mesh-v1-->
+        </geom>
+        <body name="right_rear_link_1" pos="0 0 0" quat="1 0 0 0">
+          <joint name="joint_13" type="hinge" pos="-0.15028163541867245 0.33791807709512311 0.93773299004464006" axis="1 -7.6254070078794132E-16 -3.2404232688786663E-17" />
+          <inertial pos="-0.15021704535201194 0.27078143802937366 0.88427591402319872" mass="0.37108312296214907" fullinertia="0.0030265280968675397 0.0012502856920988245 0.0017979967881678082 -3.9717282201237319E-06 -3.2435839947669425E-07 -0.0013585591675124473" />
+          <geom name="right_rear_link_1_merged_visual" type="mesh" mesh="right_rear_link_1" contype="0" conaffinity="0" mass="0">
+            <!--swdescribe-link-mesh-v1-->
+          </geom>
+          <body name="right_wheel_link" pos="0 0 0" quat="1 0 0 0">
+            <joint name="joint_14" type="hinge" pos="-0.14248163541867409 0.16290216283917275 0.78850353666114803" axis="1 5.7191676832096224E-15 -9.1322351928725789E-16" />
+            <inertial pos="-0.17406160116418173 0.1628110208270806 0.78848666882512697" mass="0.34875797784038903" fullinertia="0.00077063480581038941 0.00041865940760768441 0.00041917787351727009 -3.2681891238699578E-08 -1.0093844768899529E-08 -1.9943514700602922E-07" />
+            <geom name="right_wheel_link_merged_visual" type="mesh" mesh="right_wheel_link" contype="0" conaffinity="0" mass="0">
+              <!--swdescribe-link-mesh-v1-->
+            </geom>
+          </body>
+          <body name="right_front_link_3" pos="0 0 0" quat="1 0 0 0">
+            <joint name="joint_21" type="hinge" pos="-0.15978163541867202 0.36689882135058854 1.001452033213849" axis="1 -9.484021819078382E-16 1.8072611532893556E-16" />
+            <inertial pos="-0.14023894459379749 0.32366368057929307 1.0232959385992302" mass="0.050486602854365487" fullinertia="9.0489626336855394E-05 2.0544494781913478E-05 7.2247221211023296E-05 -6.3449417429662189E-18 1.4608762134317924E-18 3.5075475215986285E-05" />
+            <geom name="right_front_link_3_merged_visual" type="mesh" mesh="right_front_link_3" contype="0" conaffinity="0" mass="0">
+              <!--swdescribe-link-mesh-v1-->
+            </geom>
+            <site name="joint_8_b_minus" pos="-0.15278163541868148 0.28042853980795091 1.0451398439846085" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+            <site name="joint_8_b_plus" pos="-0.14278163541868147 0.28042853980795091 1.0451398439846085" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          </body>
+        </body>
+        <body name="right_front_link_2" pos="0 0 0" quat="1 0 0 0">
+          <joint name="joint_20" type="hinge" pos="-0.15478163541868287 0.25145143975065143 0.98141914348414316" axis="1 -5.7960295046764547E-16 -1.6168064329026466E-16" />
+          <inertial pos="-0.1496753116999501 0.23421298095271889 0.97644788398807736" mass="0.095002792856611146" fullinertia="0.00034484136163286452 0.0001552831946044355 0.00019138653681547734 1.3108643743463149E-08 4.3507479801232394E-07 -0.0001525442005643446" />
+          <geom name="right_front_link_2_merged_visual" type="mesh" mesh="right_front_link_2" contype="0" conaffinity="0" mass="0">
+            <!--swdescribe-link-mesh-v1-->
+          </geom>
+          <site name="joint_7_b_minus" pos="-0.15978163541859042 0.17105597990715857 0.91264262106158522" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_7_b_plus" pos="-0.14978163541859041 0.17105597990715857 0.91264262106158522" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_8_a_minus" pos="-0.15278163541868148 0.28042853980795091 1.0451398439846085" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_8_a_plus" pos="-0.14278163541868147 0.28042853980795091 1.0451398439846085" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+        </body>
+      </body>
+      <body name="left_front_link" pos="-0.033721844622145003 -0.17656035193742201 -0.88263327419186799" quat="1 0 0 0">
+        <joint name="joint_15" type="hinge" pos="0.22071836458132887 0.17779467460537807 1.0186332741918687" axis="1 -2.831068712794148E-15 1.7808710678082535E-16" />
+        <inertial pos="0.21610619701510819 0.14445846694907108 1.0068116363106669" mass="0.08361846231490383" fullinertia="0.00014191937152914527 3.3117302449388046E-05 0.0001106254304831967 1.7518214327929636E-07 6.2295618677116823E-08 -3.1444408985815218E-05" />
+        <geom name="left_front_link_merged_visual" type="mesh" mesh="left_front_link" contype="0" conaffinity="0" mass="0">
+          <!--swdescribe-link-mesh-v1-->
+        </geom>
+        <body name="left_front_link_1" pos="0 0 0" quat="1 0 0 0">
+          <joint name="joint_1" type="hinge" pos="0.22221836458133179 0.10001731031217821 0.99104900005599694" axis="1 -2.7418455023004602E-15 5.9132495300055503E-16" />
+          <inertial pos="0.20801469434119907 0.13553601070955201 0.95184655214671621" mass="0.048799665025349978" fullinertia="0.00010385259006544272 5.7891431878269927E-05 4.8008025280652495E-05 1.3720147697172862E-20 -8.6810172531195966E-19 4.9996951278481917E-05" />
+          <geom name="left_front_link_1_merged_visual" type="mesh" mesh="left_front_link_1" contype="0" conaffinity="0" mass="0">
+            <!--swdescribe-link-mesh-v1-->
+          </geom>
+          <site name="joint_2_a_minus" pos="0.21021836458132848 0.17105471110694087 0.91264410423742803" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+          <site name="joint_2_a_plus" pos="0.22021836458132849 0.17105471110694082 0.91264410423742803" size="0.002" rgba="0.6 0.2 0.9 0.7" />
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <contact>
+    <exclude body1="base_link" body2="left_front_link" />
+    <exclude body1="base_link" body2="left_rear_link" />
+    <exclude body1="base_link" body2="right_front_link" />
+    <exclude body1="base_link" body2="right_rear_link" />
+    <exclude body1="left_front_link" body2="left_front_link_1" />
+    <exclude body1="left_front_link_1" body2="left_front_link_2" />
+    <exclude body1="left_front_link_2" body2="left_front_link_3" />
+    <exclude body1="left_front_link_2" body2="left_rear_link" />
+    <exclude body1="left_front_link_3" body2="left_rear_link_1" />
+    <exclude body1="left_rear_link" body2="left_rear_link_1" />
+    <exclude body1="left_rear_link_1" body2="left_wheel_link" />
+    <exclude body1="right_front_link" body2="right_front_link_1" />
+    <exclude body1="right_front_link_1" body2="right_front_link_2" />
+    <exclude body1="right_front_link_2" body2="right_front_link_3" />
+    <exclude body1="right_front_link_2" body2="right_rear_link" />
+    <exclude body1="right_front_link_3" body2="right_rear_link_1" />
+    <exclude body1="right_rear_link" body2="right_rear_link_1" />
+    <exclude body1="right_rear_link_1" body2="right_wheel_link" />
+  </contact>
+  <equality>
+    <connect name="joint_2_minus" site1="joint_2_a_minus" site2="joint_2_b_minus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_2_plus" site1="joint_2_a_plus" site2="joint_2_b_plus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_3_minus" site1="joint_3_a_minus" site2="joint_3_b_minus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_3_plus" site1="joint_3_a_plus" site2="joint_3_b_plus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_7_minus" site1="joint_7_a_minus" site2="joint_7_b_minus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_7_plus" site1="joint_7_a_plus" site2="joint_7_b_plus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_8_minus" site1="joint_8_a_minus" site2="joint_8_b_minus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+    <connect name="joint_8_plus" site1="joint_8_a_plus" site2="joint_8_b_plus" solref="0.0040000000000000001 1" solimp="0.9999 0.9999 0.001 0.5 2" />
+  </equality>
+</mujoco>

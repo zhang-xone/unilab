@@ -1,0 +1,12 @@
+<mujoco model="balance_infantryv1 task">
+  <!-- task 级 fragment: 只放 keyframe，供 terrain 模式（model_file=纯机器人 XML）使用。
+       与 balance_infantry/balance_infantry_task.xml 同一约定。 -->
+  <keyframe>
+    <key name="home" qpos="
+        0.000000 0.000000 0.180000 1.000000 0.000000 0.000000 0.000000
+        0.000000 0.000000 0.000000 0.000000
+        0.000000 0.000000 0.000000 0.000000
+        0.000000 0.000000 0.000000 0.000000
+        0.000000 0.000000"/>
+  </keyframe>
+</mujoco>

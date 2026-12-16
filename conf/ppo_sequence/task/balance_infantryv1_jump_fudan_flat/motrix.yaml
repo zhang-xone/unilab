@@ -1,0 +1,10 @@
+# @package _global_
+# 从 conf/ppo_sequence/task/balance_infantry_jump_fudan_flat 复制而来，供 balance_infantryv1 独立使用；
+# 与 v0 的 task 互不影响，改动请只改本文件。
+# Balance Infantry Jump Fudan Flat — Motrix variant.
+# Inherits the mujoco training config and switches to motrix backend.
+defaults:
+  - /task/balance_infantryv1_jump_fudan_flat/mujoco
+
+training:
+  sim_backend: motrix

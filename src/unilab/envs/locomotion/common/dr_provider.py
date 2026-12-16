@@ -91,8 +91,13 @@ class LocomotionDRProvider(DomainRandomizationProvider):
     # ── template: build_reset_plan ───────────────────────────────────
 
     def _get_qvel_limit(self, env: Any) -> float:
-        """Return the base qvel reset limit.  Override for configurable limits."""
-        return 0.5
+        """Reset 时 base 线速度/角速度的对称上界 (m/s, rad/s)。
+
+        默认 0.5（历史值）。跳跃这类需要“高速起步”的任务可以在 YAML 里调大：
+        ``env.domain_rand.reset_qvel_limit: 2.5``。
+        """
+        dr = getattr(env.cfg, "domain_rand", None)
+        return float(getattr(dr, "reset_qvel_limit", 0.5)) if dr is not None else 0.5
 
     def _build_extra_info_updates(self, env: Any, num_reset: int) -> dict[str, np.ndarray]:
         """Return additional info_updates entries (e.g. gait_phase for G1)."""

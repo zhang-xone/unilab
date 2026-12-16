@@ -64,7 +64,7 @@ env:
         border_width: 1.0
         add_lights: true
         horizontal_scale: 0.1
-        selected_terrain_types: ["flat", "hf_pyramid_slope", "box_pyramid_stairs"]
+        selected_terrain_types: ["flat", "box_pyramid_stairs", "hf_pyramid_slope"]
       hfield_name: terrain_hfield
       geom_name: floor
     # terrain: ~

@@ -180,7 +180,7 @@ class OnPolicyRunner:
                                 if k not in reward_components:
                                     reward_components[k] = deque(maxlen=100)
                                 reward_components[k].append(v)
-                            elif k.startswith("terrain_curriculum/"):
+                            elif "curriculum/" in k:   # terrain_curriculum/、spin_curriculum/ 等
                                 if k not in reward_components:
                                     reward_components[k] = deque(maxlen=100)
                                 reward_components[k].append(v)
@@ -350,7 +350,9 @@ class OnPolicyRunner:
         )
 
     def load(self, path, load_optimizer=True, allow_shape_mismatch=False):
-        loaded_dict = torch.load(path)
+        # 统一先落到 CPU：checkpoint 可能在 CUDA 上保存，而回放 / CPU-only 机器未必有
+        # 可用的 CUDA（否则直接 RuntimeError）。load_state_dict 会再拷回模型所在设备。
+        loaded_dict = torch.load(path, map_location="cpu")
         model_dict = loaded_dict["model_state_dict"]
 
         for key in list(model_dict.keys()):

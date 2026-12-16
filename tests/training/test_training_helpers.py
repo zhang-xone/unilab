@@ -307,6 +307,37 @@ def test_backend_adapter_builds_play_scene_override():
     )
 
 
+def test_play_profile_deep_merges_nested_env_sections():
+    """play_profile.env 只覆盖叶子字段时，不能把 scene/terrain 其它字段冲掉。"""
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(config_dir=str(_CONF_DIR / "ppo_sequence"), version_base="1.3"):
+        play_cfg = compose(
+            "config",
+            overrides=[
+                "task=balance_infantry_jump_fudan_flat/mujoco",
+                "training.play_only=true",
+            ],
+        )
+    play_override = BackendAdapter(play_cfg, root_dir=_ROOT_DIR).build_play_env_cfg_override()
+    play_terrain = play_override["scene"]["terrain"]
+    # play 用 6 行地形 → levels 被 clip 到 num_rows-1，即最大等级 5
+    assert play_terrain["generator"]["num_rows"] == 6
+    assert play_terrain["hfield_name"] == "terrain_hfield"
+    assert play_terrain["geom_name"] == "floor"
+    # play 用训练末态扰动强度：initial_scale=1 → scale 恒 1
+    assert play_override["domain_rand"]["curriculum_initial_scale"] == 1.0
+
+    # 训练 env 不受 play profile 影响；训练结束后的 play（play_only=false）也要生效
+    GlobalHydra.instance().clear()
+    with initialize_config_dir(config_dir=str(_CONF_DIR / "ppo_sequence"), version_base="1.3"):
+        train_cfg = compose("config", overrides=["task=balance_infantry_jump_fudan_flat/mujoco"])
+    train_override = BackendAdapter(train_cfg, root_dir=_ROOT_DIR).build_task_env_cfg_override()
+    assert train_override["scene"]["terrain"]["generator"]["num_rows"] == 10
+    assert train_override["domain_rand"]["curriculum_initial_scale"] == 0.0
+    post_train_play = BackendAdapter(train_cfg, root_dir=_ROOT_DIR).build_play_env_cfg_override()
+    assert post_train_play["scene"]["terrain"]["generator"]["num_rows"] == 6
+
+
 def test_render_play_mode_uses_env_interactive_contract():
     class FakeEnv:
         def __init__(self):

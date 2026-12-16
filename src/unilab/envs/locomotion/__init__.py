@@ -9,4 +9,5 @@ __unilab_registry_modules__ = (
     "unilab.envs.locomotion.cod_2026_balance",
     "unilab.envs.locomotion.balance",
     "unilab.envs.locomotion.balance_infantry",
+    "unilab.envs.locomotion.balance_infantryv1",
 )

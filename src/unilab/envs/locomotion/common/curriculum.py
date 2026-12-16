@@ -28,11 +28,20 @@ class CurriculumManager:
         # ── 指令 curriculum ──
         vel_limit = self._cfg.commands.vel_limit
         self._cmd_vel_curriculum_max = float(vel_limit[1][0])
-        self._cmd_yaw_curriculum_max = float(vel_limit[1][2])
+        _yaw_max_cfg = getattr(self._cfg.commands, "cmd_curriculum_yaw_max", None)
+        self._cmd_yaw_curriculum_max = float(
+            vel_limit[1][2] if _yaw_max_cfg is None else _yaw_max_cfg
+        )
         self._cmd_curriculum_mode = str(
             getattr(self._cfg.commands, "cmd_curriculum_mode", "expand")
         ).lower()
         self._cmd_reclaim = self._cmd_curriculum_mode == "reclaim"
+        # 哪个轴参与课程：vx+yaw（默认，yaw 跟随 vx）/ yaw（vx 固定在 initial_vel_range，
+        # yaw 独立判定）/ vx（vx 课程，yaw 固定在 initial_yaw_range）。
+        _axes = str(getattr(self._cfg.commands, "cmd_curriculum_axes", "vx+yaw")).lower()
+        self._cur_vx = "vx" in _axes
+        self._yaw_independent = ("yaw" in _axes) and not self._cur_vx
+        self._yaw_follows_vx = ("yaw" in _axes) and self._cur_vx
         self._init_yaw_range = float(getattr(self._cfg.commands, "initial_yaw_range", 1.0))
         if getattr(self._cfg.commands, "cmd_curriculum_enabled", True):
             # 两种模式都从 initial_vel_range / initial_yaw_range 起步；
@@ -52,6 +61,10 @@ class CurriculumManager:
         self._cmd_consecutive_bad = np.zeros(num_envs, dtype=np.int32)
         self._cmd_promote_count = 0
         self._cmd_demote_count = 0
+        self._cmd_yaw_consecutive_good = np.zeros(num_envs, dtype=np.int32)
+        self._cmd_yaw_consecutive_bad = np.zeros(num_envs, dtype=np.int32)
+        self._cmd_yaw_promote_count = 0
+        self._cmd_yaw_demote_count = 0
         self._cmd_vel_init_low = float(vel_bounds[0, 0])
         self._cmd_vel_init_high = float(vel_bounds[0, 1])
         self._cmd_promote_step = float(
@@ -60,6 +73,13 @@ class CurriculumManager:
         self._cmd_demote_step = float(
             getattr(self._cfg.commands, "cmd_curriculum_demote_step", 0.25)
         )
+        # 速度课程能收窄到的**最窄半幅**（m/s）：升/降都夹在 [min_high, vel_limit] 内。
+        # 不允许比起步范围更宽——否则一个「失败」反而把范围放开，逻辑就反了。
+        _min_high = float(getattr(self._cfg.commands, "cmd_curriculum_min_high", 1.0))
+        self._cmd_min_high = float(min(max(_min_high, 1e-3), abs(self._cmd_vel_init_high)))
+        # yaw 课程能收窄到的最窄半幅；不允许比起始 yaw 更宽（否则一次失败反而放宽）。
+        _min_yaw = float(getattr(self._cfg.commands, "cmd_curriculum_min_yaw", 0.3))
+        self._cmd_min_yaw = float(min(max(_min_yaw, 1e-3), abs(self._init_yaw_range)))
 
         # ── yaw 与 vx 同步到顶 ──
         # vx 每次晋级 ×1.2（与 _cmd_apply_promotion 的 high*0.2 一致），从课程初始上界
@@ -83,6 +103,17 @@ class CurriculumManager:
                 0.0,
                 (float(self._cmd_yaw_curriculum_max) - self._init_yaw_range) / _promote_needed,
             )
+
+        # yaw 专属显式步长：覆盖 yaw 的跟随步长（_cmd_sync_yaw）与独立课程步长，
+        # 完全不参与 vx 的升/降。
+        _yaw_step_cfg = getattr(self._cfg.commands, "cmd_curriculum_yaw_step", None)
+        self._cmd_yaw_step_override = (
+            float(_yaw_step_cfg)
+            if _yaw_step_cfg is not None and float(_yaw_step_cfg) > 0.0
+            else None
+        )
+        if self._cmd_yaw_step_override is not None:
+            self._cmd_yaw_step = self._cmd_yaw_step_override
 
         self._curriculum_good_accum = 0.0
         self._curriculum_step_accum = 0.0
@@ -151,6 +182,11 @@ class CurriculumManager:
         return self._cmd_vel_range_env
 
     @property
+    def cmd_yaw_independent(self) -> bool:
+        """yaw 是否有独立课程（``cmd_curriculum_axes`` 只含 yaw）。"""
+        return bool(self._yaw_independent)
+
+    @property
     def cmd_yaw_range_env(self) -> np.ndarray:
         return self._cmd_yaw_range_env
 
@@ -159,6 +195,13 @@ class CurriculumManager:
         stats = (self._cmd_promote_count, self._cmd_demote_count)
         self._cmd_promote_count = 0
         self._cmd_demote_count = 0
+        return stats
+
+    def pop_cmd_yaw_curriculum_stats(self) -> tuple[int, int]:
+        """Return and reset yaw 轴独立的 promote/demote 计数（``cmd_curriculum_axes`` 含 yaw 时）。"""
+        stats = (self._cmd_yaw_promote_count, self._cmd_yaw_demote_count)
+        self._cmd_yaw_promote_count = 0
+        self._cmd_yaw_demote_count = 0
         return stats
 
     @property
@@ -218,6 +261,8 @@ class CurriculumManager:
         episode_swing_err_sum: np.ndarray,
         episode_height_err_sum: np.ndarray,
         episode_tracking_reward_sum: np.ndarray,
+        episode_tracking_ang_sum: np.ndarray | None = None,
+        episode_yaw_cmd_sum: np.ndarray | None = None,
     ) -> None:
         self._update_cmd_curriculum(
             env_ids,
@@ -230,6 +275,8 @@ class CurriculumManager:
             episode_swing_err_sum,
             episode_height_err_sum,
             episode_tracking_reward_sum,
+            episode_tracking_ang_sum,
+            episode_yaw_cmd_sum,
         )
 
     # =================================================================
@@ -278,6 +325,8 @@ class CurriculumManager:
         episode_swing_err_sum: np.ndarray,
         episode_height_err_sum: np.ndarray,
         episode_tracking_reward_sum: np.ndarray,
+        episode_tracking_ang_sum: np.ndarray | None = None,
+        episode_yaw_cmd_sum: np.ndarray | None = None,
     ) -> None:
         if len(env_ids) == 0:
             return
@@ -293,12 +342,26 @@ class CurriculumManager:
         ) / eps_steps
 
         if getattr(self._cfg.commands, "cmd_curriculum_enabled", True):
-            self._update_cmd_ranges_per_env(
-                env_ids,
-                episode_tracking_reward_sum,
-                eps_steps,
-                episode_cmd_speed_mean,
-            )
+            if self._cur_vx:
+                self._update_cmd_ranges_per_env(
+                    env_ids,
+                    episode_tracking_reward_sum,
+                    eps_steps,
+                    episode_cmd_speed_mean,
+                )
+            if self._yaw_independent:
+                if episode_yaw_cmd_sum is None:
+                    yaw_cmd_mean = np.zeros(env_ids.shape[0], dtype=self._np_dtype)
+                else:
+                    yaw_cmd_mean = (
+                        np.asarray(episode_yaw_cmd_sum, dtype=self._np_dtype)[env_ids] / eps_steps
+                    )
+                self._update_yaw_range_per_env(
+                    env_ids,
+                    episode_tracking_ang_sum,
+                    eps_steps,
+                    yaw_cmd_mean,
+                )
 
         self._curriculum_episode_count += len(env_ids)
 
@@ -339,8 +402,10 @@ class CurriculumManager:
         else:
             participates = np.ones(env_ids.shape[0], dtype=bool)
 
-        good = participates & (mean_tracking > 0.7)
-        bad = participates & (mean_tracking < 0.4)
+        good_th = float(getattr(self._cfg.commands, "cmd_curriculum_good_threshold", 0.7))
+        bad_th = float(getattr(self._cfg.commands, "cmd_curriculum_bad_threshold", 0.4))
+        good = participates & (mean_tracking > good_th)
+        bad = participates & (mean_tracking < bad_th)
         # 仅供 debug 打印：记录本次 episode 的判定中间量（不影响任何逻辑）
         self._last_cmd_diag = {
             "mean_tracking": mean_tracking.copy(),
@@ -370,6 +435,8 @@ class CurriculumManager:
             self._cmd_apply_demotion(demote)
 
     def _cmd_apply_promotion(self, env_ids: np.ndarray) -> None:
+        if not self._cur_vx:
+            return
         high = self._cmd_vel_range_env[env_ids, 1]
         if self._cmd_reclaim:
             # 复旦式：成功一次放宽固定幅度（0.05），到 vel_limit 封顶
@@ -379,15 +446,106 @@ class CurriculumManager:
         self._cmd_vel_range_env[env_ids, 0] = np.clip(
             self._cmd_vel_range_env[env_ids, 0] - step,
             -self._cmd_vel_curriculum_max,
-            -1.0,
+            -self._cmd_min_high,
         )
         self._cmd_vel_range_env[env_ids, 1] = np.clip(
             self._cmd_vel_range_env[env_ids, 1] + step,
-            1.0,
+            self._cmd_min_high,
             self._cmd_vel_curriculum_max,
         )
-        self._cmd_sync_yaw(env_ids, widen=True)
+        if self._yaw_follows_vx:
+            self._cmd_sync_yaw(env_ids, widen=True)
         self._cmd_promote_count += len(env_ids)
+
+    def _update_yaw_range_per_env(
+        self,
+        env_ids: np.ndarray,
+        episode_tracking_ang_sum: np.ndarray | None,
+        eps_steps: np.ndarray,
+        episode_yaw_cmd_mean: np.ndarray,
+    ) -> None:
+        """yaw 轴独立升/降（``cmd_curriculum_axes`` 含 ``yaw`` 时启用）。
+
+        判据用 yaw 自己的跟踪核 ``exp(-(cmd_yaw-gyro_z)^2/sigma_ang)``，与 vx 的
+        ``exp(-e_vx^2/sigma_lin)`` 互不影响；参与门槛是 episode 平均 ``|cmd_yaw|``，
+        避免纯直线回合天然 tracking≈1 把 yaw 范围一路推高。
+        """
+        if episode_tracking_ang_sum is None:
+            return
+        mean_tracking = (
+            np.asarray(episode_tracking_ang_sum, dtype=self._np_dtype)[env_ids] / eps_steps
+        )
+        min_yaw_speed = float(
+            getattr(self._cfg.commands, "cmd_curriculum_min_yaw_speed", 0.2) or 0.0
+        )
+        if min_yaw_speed > 0.0:
+            participates = episode_yaw_cmd_mean > min_yaw_speed
+        else:
+            participates = np.ones(env_ids.shape[0], dtype=bool)
+
+        good_th = float(getattr(self._cfg.commands, "cmd_curriculum_good_threshold", 0.7))
+        bad_th = float(getattr(self._cfg.commands, "cmd_curriculum_bad_threshold", 0.4))
+        good = participates & (mean_tracking > good_th)
+        bad = participates & (mean_tracking < bad_th)
+        self._last_cmd_yaw_diag = {
+            "mean_tracking": mean_tracking.copy(),
+            "participates": participates.copy(),
+            "yaw_cmd_mean": np.asarray(episode_yaw_cmd_mean).copy(),
+        }
+
+        self._cmd_yaw_consecutive_good[env_ids] = np.where(
+            good, self._cmd_yaw_consecutive_good[env_ids] + 1, 0
+        )
+        self._cmd_yaw_consecutive_bad[env_ids] = np.where(
+            bad, self._cmd_yaw_consecutive_bad[env_ids] + 1, 0
+        )
+        promote = env_ids[
+            good & (self._cmd_yaw_consecutive_good[env_ids] >= self._curriculum_sustain_threshold)
+        ]
+        demote = env_ids[
+            bad & (self._cmd_yaw_consecutive_bad[env_ids] >= self._curriculum_sustain_threshold_bad)
+        ]
+        if len(promote) > 0:
+            self._cmd_yaw_consecutive_good[promote] = 0
+            self._cmd_apply_yaw_promotion(promote)
+        if len(demote) > 0:
+            self._cmd_yaw_consecutive_bad[demote] = 0
+            self._cmd_apply_yaw_demotion(demote)
+
+    def _cmd_yaw_step_size(self) -> float:
+        if self._cmd_yaw_step_override is not None:
+            return self._cmd_yaw_step_override
+        # reclaim 模式下 _cmd_yaw_step 被置 0（yaw 由 vx 进度插值），yaw 独立课程
+        # 需要自己的步长，退化时用 promote_step 兜底。
+        return float(max(self._cmd_yaw_step, self._cmd_promote_step, 0.05))
+
+    def _cmd_apply_yaw_promotion(self, env_ids: np.ndarray) -> None:
+        step = self._cmd_yaw_step_size()
+        self._cmd_yaw_range_env[env_ids, 0] = np.clip(
+            self._cmd_yaw_range_env[env_ids, 0] - step,
+            -self._cmd_yaw_curriculum_max,
+            -self._cmd_min_yaw,
+        )
+        self._cmd_yaw_range_env[env_ids, 1] = np.clip(
+            self._cmd_yaw_range_env[env_ids, 1] + step,
+            self._cmd_min_yaw,
+            self._cmd_yaw_curriculum_max,
+        )
+        self._cmd_yaw_promote_count += len(env_ids)
+
+    def _cmd_apply_yaw_demotion(self, env_ids: np.ndarray) -> None:
+        step = self._cmd_yaw_step_size()
+        self._cmd_yaw_range_env[env_ids, 0] = np.clip(
+            self._cmd_yaw_range_env[env_ids, 0] + step,
+            -self._cmd_yaw_curriculum_max,
+            -self._cmd_min_yaw,
+        )
+        self._cmd_yaw_range_env[env_ids, 1] = np.clip(
+            self._cmd_yaw_range_env[env_ids, 1] - step,
+            self._cmd_min_yaw,
+            self._cmd_yaw_curriculum_max,
+        )
+        self._cmd_yaw_demote_count += len(env_ids)
 
     def _cmd_sync_yaw(self, env_ids: np.ndarray, *, widen: bool) -> None:
         """把 yaw 范围同步到 vx 的进度。
@@ -430,6 +588,8 @@ class CurriculumManager:
         self._cmd_yaw_range_env[env_ids, 1] = yaw_high
 
     def _cmd_apply_demotion(self, env_ids: np.ndarray) -> None:
+        if not self._cur_vx:
+            return
         high = self._cmd_vel_range_env[env_ids, 1]
         if self._cmd_reclaim:
             # 复旦式：失败一次收窄固定幅度（0.25），最窄收到 ±1.0 不再退
@@ -439,14 +599,15 @@ class CurriculumManager:
         self._cmd_vel_range_env[env_ids, 0] = np.clip(
             self._cmd_vel_range_env[env_ids, 0] + step,
             -self._cmd_vel_curriculum_max,
-            -1.0,
+            -self._cmd_min_high,
         )
         self._cmd_vel_range_env[env_ids, 1] = np.clip(
             self._cmd_vel_range_env[env_ids, 1] - step,
-            1.0,
+            self._cmd_min_high,
             self._cmd_vel_curriculum_max,
         )
-        self._cmd_sync_yaw(env_ids, widen=False)
+        if self._yaw_follows_vx:
+            self._cmd_sync_yaw(env_ids, widen=False)
         self._cmd_demote_count += len(env_ids)
 
     def _try_eval(self, step_counter: int) -> None:

@@ -1,0 +1,90 @@
+# ═══════════════════════════════════════════════════════════════
+# 一键套餐: 同步参数 → 量化 + 导出 → 混合测试
+# ═══════════════════════════════════════════════════════════════
+cd /home/xxx/ubuntu_software/unilab/UniLab
+bash src/unilab/envs/locomotion/balance_infantryv1/quantize/run_all.sh
+
+# 常用变体（都从仓库根目录跑）
+# HEADLESS=1 bash src/unilab/envs/locomotion/balance_infantryv1/quantize/run_all.sh
+# WALK_CKPT=model_9400.pt JUMP_CKPT=model_7700.pt bash src/unilab/envs/locomotion/balance_infantryv1/quantize/run_all.sh
+# SKIP_SYNC=1 SKIP_QUANT=1 HEADLESS=1 bash src/unilab/envs/locomotion/balance_infantryv1/quantize/run_all.sh
+
+# 脚本里的默认 run / checkpoint（换 run 要么改这里，要么用环境变量覆盖）
+#   WALK_RUN=logs/rsl_rl_sequence/BalanceInfantryV1JoystickFlat/2026-12-05_23-07-35_mujoco  WALK_CKPT=model_9000.pt
+#   JUMP_RUN=logs/rsl_rl_sequence/BalanceInfantryV1Jumpvf/2026-12-06_11-56-47_mujoco        JUMP_CKPT=model_7300.pt
+#   易错点：TASK 与 RUN_NAME 必须配套；--checkpoint 要带 .pt；
+#           跳跃保持用 --jump_hold(默认 1.5s)，不要用 auto_jump_hold_time(10.2s)
+
+# ── 分步执行（需要单跑某一步时）──
+# uv run python quantize/sync_trained_params.py --run "$WALK_RUN" --checkpoint "$WALK_CKPT"
+# uv run python quantize/quantize_model.py --input "$WALK_RUN/$WALK_CKPT" \
+#     --static --calib_from_sim --calib_tune --calib_samples 10000
+# uv run python quantize/test_quantized_mix.py \
+#     --model "$WALK_RUN/$WALK_CKPT" --jump_model "$JUMP_RUN/$JUMP_CKPT" \
+#     --scene step --auto_jump --cmd_vel 1.0 --jump_hold 1.5
+
+BalanceInfantryV1JumpFudanFlat BalanceInfantryV1JoystickFlat
+# ═══════════════════════════════════════════════════════════════
+# float32 → ONNX 直接导出
+# ═══════════════════════════════════════════════════════════════
+uv run python quantize/export_onnx.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-10-10_23-42-58_mujoco/model_3000.pt --calib_from_sim
+uv run python quantize/export_onnx.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-09-19_08-26-13_mujoco/model_2700.pt --calib_from_sim
+
+# ═══════════════════════════════════════════════════════════════
+# 测试 float32 原始模型
+# ═══════════════════════════════════════════════════════════════
+uv run python quantize/test_quantized.py --model /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJumpvf/2026-11-21_00-29-43_mujoco/model_4200.pt --no_quantize
+uv run python quantize/test_quantized.py --model /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickVMC/2026-10-21_13-47-39_mujoco/model_3500.pt --no_quantize
+
+# ═══════════════════════════════════════════════════════════════
+# 动态量化
+# ═══════════════════════════════════════════════════════════════
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-10-10_23-42-58_mujoco/model_3000.pt
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-09-19_08-26-13_mujoco/model_2700.pt
+
+# ═══════════════════════════════════════════════════════════════
+# 静态量化 (随机校准)
+# ═══════════════════════════════════════════════════════════════
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-10-10_23-42-58_mujoco/model_3000.pt --static
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-09-19_08-26-13_mujoco/model_2700.pt --static
+
+# ═══════════════════════════════════════════════════════════════
+# 静态量化 + 仿真校准 + 微调 (推荐)
+# ═══════════════════════════════════════════════════════════════
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-10-10_23-42-58_mujoco/model_3000.pt --static --calib_from_sim --calib_tune
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-09-19_08-26-13_mujoco/model_2700.pt --static --calib_from_sim --calib_tune
+uv run python quantize/quantize_model.py --input /home/xxx/ubuntu_software/unilab/UniLab/logs/rsl_rl_sequence/BalanceInfantryJoystickFlat/2026-10-10_23-42-58_mujoco/model_3000.pt --static --calib_from_sim --calib_tune
+
+# ═══════════════════════════════════════════════════════════════
+# 测试量化模型
+# ═══════════════════════════════════════════════════════════════
+uv run python quantize/test_quantized.py --model quantize/2026-11-01_00-47-33_mujoco/model_4500_int8.pt
+uv run python quantize/test_quantized.py --model quantize/2026-09-19_08-26-13_mujoco/model_2700_int8.pt
+
+# 对比 float32 vs int8
+uv run python quantize/test_quantized.py --model quantize/2026-09-19_08-26-13_mujoco/model_2700_int8.pt --compare
+
+# 纯量化 A/B (关掉观测噪声, 差值只反映量化误差)
+uv run python quantize/test_quantized.py --model quantize/2026-10-20_17-31-15_mujoco/model_3300_int8.pt --compare --obs_noise_level 0 --obs_noise_seed 0
+
+# ═══════════════════════════════════════════════════════════════
+# gyro 测试
+# ═══════════════════════════════════════════════════════════════
+cd /home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_infantryv1
+uv run python test/test_gyro.py
+
+cd /home/xxx/ubuntu_software/unilab/UniLab/src/unilab/envs/locomotion/balance_infantryv1
+JOY=$(realpath ../../../../../logs/rsl_rl_sequence/BalanceInfantryV1JoystickFlat/2026-12-05_23-07-35_mujoco/model_9000.pt)
+JMP=$(realpath ../../../../../logs/rsl_rl_sequence/BalanceInfantryV1Jumpvf/2026-12-06_11-56-47_mujoco/model_6000.pt)
+cd src/unilab/envs/locomotion/balance_infantryv1
+uv run python quantize/test_quantized_mix.py --model "$JOY" --jump_model "$JMP" --scene step
+
+cd /home/xxx/ubuntu_software/unilab/UniLab
+JOY=$(realpath logs/rsl_rl_sequence/BalanceInfantryV1JoystickFlat/2026-12-14_21-51-17_mujoco/model_9000.pt)
+JMP=$(realpath logs/rsl_rl_sequence/BalanceInfantryV1Jumpvf/2026-12-06_11-56-47_mujoco/model_6000.pt)
+uv run --no-sync scripts/play_viser_quantized_mix.py \
+  --model "$JOY" --jump_model "$JMP" \
+  --scene rmuc2027 --cmd_vel 0.0 --vis_hz 80
+
+
+  rmuc2027

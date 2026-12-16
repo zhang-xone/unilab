@@ -22,6 +22,7 @@ from unilab.envs.locomotion.common.commands import (
     STEP_ASSIST_SLOPE_TYPES,
     STEP_ASSIST_STAIR_TYPES,
     Commands,
+    apply_abs_vx_floor,
     zero_small_xy_commands,
 )
 from unilab.envs.locomotion.common.domain_rand import DomainRandConfig
@@ -1299,6 +1300,16 @@ class BalanceInfantryJumpDomainRandomizationProvider(LocomotionDRProvider):
         if buckets is not None:
             _bias_frac = np.where(np.asarray(buckets) == 2, 0.0, t_min_abs_frac)
         commands[:, 0] = apply_terrain_vx_bias(commands[:, 0], vx_low_arr, vx_high_arr, _bias_frac)
+
+        # 全地形 |vx| 幅度下限：台阶已有正向硬下界（_bias_frac>0），不重复作用；
+        # spin 分块要求 vx=0（就地旋转），也不能抬。
+        _floor_frac = np.full(
+            num_reset, float(getattr(env.cfg.commands, "cmd_min_abs_vx_frac", 0.0)), dtype=dtype
+        )
+        _floor_frac = np.where(_bias_frac > 0.0, 0.0, _floor_frac)
+        if buckets is not None:
+            _floor_frac = np.where(np.asarray(buckets) == 2, 0.0, _floor_frac)
+        commands[:, 0] = apply_abs_vx_floor(commands[:, 0], vx_low_arr, vx_high_arr, _floor_frac)
 
         # 旧规则「|yaw|>3 → vx 清零」已移除：vx/yaw 组合完全由分块决定
         # （normal 交叠采样、dash 限 yaw、spin 强制 vx=0 并由 _spin_mask 标记）。

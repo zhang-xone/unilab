@@ -28,8 +28,8 @@ algo:
   empirical_normalization: true
   policy:
     init_noise_std: 1.0
-    num_encoder_obs: 145
-    latent_dim: 3
+    num_encoder_obs: 155            # = 31 维策略帧 × 5 帧历史（无 jump 列；原 145 = 29×5 已过期）
+    latent_dim: 3                   # = (vx, vy, vz) 世界系线速度
     encoder_hidden_dims: [128, 64]
     actor_hidden_dims: [128, 64, 32]
     critic_hidden_dims: [256, 128, 64]
@@ -41,6 +41,8 @@ algo:
     learning_rate: 10.0e-4
     extra_learning_rate: 3.0e-4
     encoder_grad_norm: 0.1
+    # latent 的回归目标 = critic_obs[0:3] = world_linvel（世界系 vx,vy,vz）
+    encoder_vel_start: 0
     entropy_coef: 10.0e-3
     schedule: "adaptive"
     desired_kl: 0.005
@@ -102,6 +104,9 @@ env:
     jump_curriculum_enabled: false   # 跳跃功能已移除
     initial_vel_range: [-1.0, 1.0]
     initial_yaw_range: 1.0
+    # 小陀螺任务专属：yaw 率 1~2.25 圈/s（按课程比例缩放到当前上限）。
+    # 公共 Commands dataclass 的默认值已改为空，这里显式声明以保持原采样行为。
+    rotation_yaw_ranges: [[-14.137, -6.283], [6.283, 14.137]]
     height_limit:
       - 0.18
       - 0.38

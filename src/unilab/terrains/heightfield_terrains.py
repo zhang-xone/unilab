@@ -642,6 +642,10 @@ class BoxPyramidStairsTerrainCfg(SubTerrainCfg):
 
     Optional random obstacles can be scattered on the stair surfaces to
     train robustness for stair descent with unexpected bumps/debris.
+
+    An optional curb ring (``top_ledge_height`` / ``top_ledge_width``) can be
+    added around the four edges of the highest layer (the top platform), so
+    crossing the platform boundary requires stepping over a small lip.
     """
 
     step_height_range: tuple[float, float]
@@ -665,6 +669,19 @@ class BoxPyramidStairsTerrainCfg(SubTerrainCfg):
     """Min and max height of obstacle boxes (z), in meters."""
     obstacle_margin: float = 0.12
     """Minimum distance from step edges to avoid placing obstacles on boundaries."""
+    top_ledge_height: float = 0.0
+    """Height of the curb ring on the top platform edges, in meters. 0 = disabled.
+
+    The curb sits on top of the highest layer (the pyramid's top platform) so
+    the robot must step over a small lip when crossing the platform boundary
+    in either direction.
+    """
+    top_ledge_width: float = 0.0
+    """Radial width of the curb ring, measured inward from the platform edge.
+
+    0 = disabled. The outer face of each curb bar is flush with the platform
+    edge, so the ring's clear opening is ``platform_width - 2 * top_ledge_width``.
+    """
 
     def function(self, difficulty: float, rng: np.random.Generator) -> TerrainOutput:
         step_height = self.step_height_range[0] + difficulty * (
@@ -700,6 +717,38 @@ class BoxPyramidStairsTerrainCfg(SubTerrainCfg):
             size=(plat_size_xy, plat_size_xy, half_h),
             pos=(cell_w / 2, cell_l / 2, (n_steps + 1) * step_height - half_h),
         ))
+
+        spawn_z = (n_steps + 1) * step_height
+
+        # Optional curb ring on the top platform edges: four bars sitting on the
+        # highest layer, outer faces flush with the platform boundary so the
+        # robot has to step over a small lip when entering/leaving the platform.
+        if self.top_ledge_height > 0.0 and self.top_ledge_width > 0.0:
+            if self.top_ledge_width * 2.0 >= plat_size_xy * 2.0:
+                raise ValueError(
+                    "top_ledge_width is too wide for the top platform: "
+                    f"platform_width={plat_size_xy * 2.0}, "
+                    f"top_ledge_width={self.top_ledge_width}."
+                )
+            half_ledge = self.top_ledge_width / 2.0
+            half_ledge_h = self.top_ledge_height / 2.0
+            z_ledge = spawn_z + half_ledge_h
+            inset = plat_size_xy - half_ledge
+            # Bars along y (bottom/top edges) span the full platform width, so
+            # the corners are covered by these two bars alone.
+            for sign in (-1.0, 1.0):
+                box_geoms.append(BoxGeomSpec(
+                    size=(plat_size_xy, half_ledge, half_ledge_h),
+                    pos=(cell_w / 2, cell_l / 2 + sign * inset, z_ledge),
+                ))
+            # Bars along x (left/right edges) are inset by one bar width so they
+            # fill the remaining ring segment without overlapping the corners.
+            inner_half = plat_size_xy - self.top_ledge_width
+            for sign in (-1.0, 1.0):
+                box_geoms.append(BoxGeomSpec(
+                    size=(half_ledge, inner_half, half_ledge_h),
+                    pos=(cell_w / 2 + sign * inset, cell_l / 2, z_ledge),
+                ))
 
         # Random obstacles on stair surfaces — per-step allocation
         if self.obstacle_per_step > 0 and n_steps > 0:
@@ -741,7 +790,6 @@ class BoxPyramidStairsTerrainCfg(SubTerrainCfg):
                         pos=(ox, oy, z_surface + obs_half_z),
                     ))
 
-        spawn_z = (n_steps + 1) * step_height
         origin = np.array([cell_w / 2, cell_l / 2, spawn_z])
 
         return _make_terrain_output(

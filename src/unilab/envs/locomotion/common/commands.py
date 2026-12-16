@@ -73,6 +73,14 @@ class Commands:
     由"多久没崩"决定，失败会立刻把该 env 的命令区间拉回可完成的水平。
     yaw 范围随 vx 从起点到 ``vel_limit`` 的进度线性插值到 ``vel_limit`` 的 yaw 上限。
     """
+    cmd_curriculum_yaw_step: float | None = None
+    """**yaw 专属**的显式升/降步长（rad/s，None = 按现行为推导）。只影响 yaw，不动 vx。
+
+    - None（默认）：``expand`` 用 ``(yaw_max - initial_yaw) / _promote_needed``、
+      ``reclaim`` 用 vx 进度线性插值。
+    - >0：yaw 每次晋级/降级都走这个固定步长 —— 包括 ``_cmd_sync_yaw`` 的跟随模式
+      和 ``cmd_curriculum_axes=yaw`` 的独立模式。
+    """
     cmd_curriculum_promote_step: float = 0.05
     """``reclaim`` 模式下每次成功晋级放宽的幅度 (m/s)，复旦取 0.05。"""
     cmd_curriculum_demote_step: float = 0.25
@@ -84,6 +92,23 @@ class Commands:
     把命令收成 ``±0.1`` 那种「站着不动也能过」的退化区间。设得比起始
     ``initial_vel_range`` 更宽时自动按起始半幅封顶，避免一次失败反而把范围放开。
     """
+    cmd_curriculum_axes: str = "vx+yaw"
+    """哪个轴参与速度课程，逗号/加号分隔：
+
+    - ``vx+yaw``（默认）：整体行为不变，vx 与 yaw 一起按 vx 的判据涨落。
+    - ``yaw``：只课程 yaw，**vx 固定在 ``initial_vel_range`` 不动**。适合
+      "先把边走边转学会、速度单独处理" 的阶段；此时 yaw 的升/降用 yaw 自己的
+      判据 ``exp(-(cmd_yaw - gyro_z)^2 / sigma_ang)``，与 vx 完全解耦。
+    - ``vx``：只课程 vx，yaw 固定在 ``initial_yaw_range``。
+    """
+    cmd_curriculum_yaw_max: float | None = None
+    """yaw 课程上限（rad/s）。None = 用 ``vel_limit[1][2]``。"""
+    cmd_curriculum_min_yaw: float = 0.3
+    """yaw 课程能收窄到的最窄半幅（rad/s）；比起始 ``initial_yaw_range`` 宽时按起始值封顶。"""
+    cmd_curriculum_min_yaw_speed: float = 0.2
+    """yaw 判定的参与阈值：episode 平均 ``|cmd_yaw|`` 低于该值的回合不参与 yaw 升/降
+    （同 ``cmd_curriculum_min_cmd_speed`` 对 vx 的作用，避免直线回合天然拿满分）。"""
+
     # ── 指令分块：按 env 划分 normal / dash / spin 三种采样区间 ──
     # dash_rel_envs + spin_rel_envs 之和应 < 1；剩余比例走 normal。
     # 三者互斥分配，所以同一策略里样本配比可控，不再靠"大 yaw 顺手把 vx 清零"实现自转。
@@ -133,10 +158,16 @@ class Commands:
     rotation_speed_range: list[float] = field(default_factory=lambda: [0.0, 0.75])
     """rotation 分块的平移速率范围 (m/s)。方向在每个 env 内独立均匀采样，
     ``vx = speed·cos(heading)``、``vy = speed·sin(heading)``。"""
-    rotation_yaw_ranges: list[list[float]] = field(
-        default_factory=lambda: [[-14.137, -6.283], [6.283, 14.137]]
-    )
-    """rotation 分块的 yaw 率区间 (rad/s)：1~2.25 圈/s。默认先 clip 进课程 yaw 范围。"""
+    rotation_yaw_ranges: list[list[float]] = field(default_factory=list)
+    """rotation 分块的 yaw 率区间 (rad/s)，**默认空**。
+
+    空表示「没有专属区间」：``_sample_world_yaw`` 直接吃课程带，课程上限也不再被
+    区间上限封顶。只有真正的小陀螺任务在自己的 task YAML 里显式声明（例
+    ``[[-10.0, -6.0], [6.0, 10.0]]`` = 1~2.25 圈/s）。
+
+    这里不放默认区间：该键会被 ``scripts/play_interactive.py`` 当成「本任务是小陀螺
+    任务」的判据，默认非空会让普通 joystick / jump 任务在 play 时以 6.28 rad/s
+    自转起步。非空时默认先 clip 进课程 yaw 范围。"""
     rotation_yaw_ignore_curriculum: bool = False
     """rotation 分块的 yaw 是否**绕过**课程范围，直接用 ``rotation_yaw_ranges``。
 
@@ -151,6 +182,35 @@ class Commands:
     """rotation 航向奖励的门控阈值 (m/s)：命令速率低于此值不计航向。"""
     rotation_meas_deadzone: float = 0.05
     """rotation 航向奖励的门控阈值 (m/s)：实测速率低于此值不计航向。"""
+    cmd_curriculum_good_threshold: float = 0.7
+    """课程晋级阈值（episode 平均 tracking 分数 > 此值）。"""
+    cmd_curriculum_bad_threshold: float = 0.4
+    """课程降级阈值（episode 平均 tracking 分数 < 此值）。"""
+    rotation_yaw_init: float = 2.0
+    """任务本地转速课程的起点 |ω| (rad/s)。"""
+    rotation_yaw_growth: float = 1.25
+    """达标一次，ω 上限 ×该系数。"""
+    rotation_yaw_demote: float = 0.8
+    """不达标一次，ω 上限 ×该系数（不低于 ``rotation_yaw_init``）。"""
+    rotation_yaw_low_frac: float = 0.8
+    """|ω| 采样下界占当前上限的比例：|ω| ~ U(frac·cap, cap)。"""
+    rotation_friction_k: float = 6.0
+    """摩擦圆系数 k：速度上限 v_cap = min(v_max, k/|ω|cap)，k ≈ 0.75·μg。"""
+    rotation_spin_gate: float = 0.0
+    """世界系速度奖励的「必须自转」门控阈值 (rad/s)。0 = 关闭。
+
+    命令 ``|ω| >= 该值`` 时，要求实测 ``|ωz|`` 也达到该值才给世界系速度奖励；
+    命令 ``|ω|`` 低于该值（课程早期）时门控恒为 1，不影响低转速阶段的平移学习。
+    用它的理由：世界系速度分不要求自转 —— 策略只要「转身对齐再直行」就能拿满，
+    从而完全不转。
+    """
+    rotation_spin_gate_width: float = 0.3
+    """门控的 sigmoid 宽度 (rad/s)，越小越接近硬开关。"""
+    rotation_stand_deadzone: float = 0.05
+    """rotation 原地项的门控阈值 (m/s)：命令速率低于此值才罚漂移。
+
+    对齐华南虎 ``gimbal_spin_stand_still_speed_threshold``（0.05），与航向门控的
+    ``rotation_heading_deadzone``（0.10）是两个不同的量，不要复用。"""
     height_limit: list[float] = field(default_factory=lambda: [0.28, 0.32])
     jumph_range: list[float] = field(default_factory=lambda: [0.0, 0.3])
     resampling_time: float = 0.0
